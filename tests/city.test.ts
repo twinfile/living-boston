@@ -49,6 +49,17 @@ describe('files', () => {
     for (const id of readdirSync(join(ROOT, 'cities'))) { const f = join(ROOT, 'cities', id, 'city.json'); if (!existsSync(f)) continue; try { check(JSON.parse(readFileSync(f, 'utf8')), id); } catch (e) { bad.push((e as Error).message); } }
     expect(bad).toEqual([]);
   });
+  it('keeps landmark tints as shader codes, not colours', () => {
+    const styles = new Set(['wood', 'brick', 'brownstone', 'stone', 'concrete', 'glass', 'industrial', 'civic', 'structure', 'modern']);
+    const bad: string[] = [];
+    for (const id of readdirSync(join(ROOT, 'cities'))) {
+      const f = join(ROOT, 'cities', id, 'bake.json'); if (!existsSync(f)) continue;
+      for (const [i, row] of (JSON.parse(readFileSync(f, 'utf8')).landmarks ?? []).entries()) {
+        if (!Array.isArray(row) || row.length !== 3 || typeof row[0] !== 'string' || !styles.has(row[1]) || !Number.isInteger(row[2]) || row[2] < 0 || row[2] > 9) bad.push(`cities/${id}/bake.json landmarks[${i}]`);
+      }
+    }
+    expect(bad).toEqual([]);
+  });
   const cities = () => readdirSync(join(ROOT, 'cities')).filter((id) => existsSync(join(ROOT, 'cities', id, 'city.json'))).map((id) => JSON.parse(readFileSync(join(ROOT, 'cities', id, 'city.json'), 'utf8')));
   it('gives every city its own words: a title or description does not name another city here, and no two descriptions match', () => {
     const all = cities(), names = (o: any, c: any) => !c.name.toLowerCase().includes(o.name.toLowerCase()) && new RegExp(`\\b${o.name.replace(/[.*+?^${}()|[\\]\\\\]/g, '\\\\$&')}\\b`, 'i').test(`${c.title} ${c.description}`);
