@@ -10,7 +10,7 @@ from: twinfile/us-city:0.1.0
 place:
   tz: America/Los_Angeles
   center: { lat: 47.6062, lon: -122.3321 }
-  bounds: { south: 47.42, west: -122.5586, north: 47.7591, east: -122.1056 }
+  bounds: { south: 47.30, west: -122.5586, north: 47.83, east: -122.10 }
   sea: [47.3, -122.7, 47.95, -122.2]
   air: { lat: 47.45, lon: -122.31, nm: 40 }
   airport:

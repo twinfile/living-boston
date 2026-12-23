@@ -22,7 +22,7 @@ newsletter:
 place:
   tz: America/New_York
   center: { lat: 42.3554, lon: -71.0605 }
-  bounds: { south: 42.15, west: -71.34, north: 42.58, east: -70.74 }
+  bounds: { south: 42.09, west: -71.40, north: 42.62, east: -70.74 }
   sea: [42.0, -71.15, 42.68, -70.2]
   air: { lat: 42.36, lon: -71.0, nm: 60 }
   airport:
