@@ -21,6 +21,7 @@ from rasterio.transform import Affine
 from multiprocessing import Pool
 sys.path.insert(0, __file__.rsplit('/', 1)[0])
 from geo import *
+import features
 
 GEO, OUT = sys.argv[1], sys.argv[2]
 # what only someone local knows, all optional: {"fresh": [names of dammed or fresh water], "dense": [area names], "landmarks": [[regex, style, tint]]}
@@ -129,115 +130,28 @@ for row in L['road']:
     if hw == 'footway' and g.length < 4: continue
     ROADS.append((g, c, MAT[mat], w, br, lyr, one, n, name, link, lit))
     BR_STRUCT.append(bstruct if br else '')
-_spans = [(g, st, nm) for g, st, nm in L.get('bridge_span', []) if st and g is not None and not g.is_empty]
-if _spans:
-    _stree = STRtree([g for g, _, _ in _spans])
-    for i, r in enumerate(ROADS):
-        if not r[4] or BR_STRUCT[i]: continue
-        best = None
-        for j in _stree.query(r[0].buffer(36), predicate='intersects'):
-            d = r[0].distance(_spans[j][0])
-            if d <= 36 and (best is None or d < best[0]): best = (d, _spans[j][1])
-        if best: BR_STRUCT[i] = best[1]
 rd_tree = STRtree([r[0] for r in ROADS])
-RAILS = [(g, k, br, tn, n, s) for g, k, br, tn, ly, n, s, u in L['rail'] if not tn]
+PROF = {}; DECK_LINK = set(); SPAN_KINDS = set(); SPAN_ROADS = []
+def deck_z(g, tag, k, c):
+    raise RuntimeError('deck_z is installed by features.prepare')
+def span_mat(name):
+    return MAT['bridge']
+RAILS = [(row[0], row[1], row[2], row[3], row[5], row[6]) for row in L['rail'] if not row[3]]
 rl_tree = STRtree([r[0] for r in RAILS])
 RUN = [(g, k, (float(w) if w.replace('.', '').isdigit() else (45 if k == 'runway' else 22))) for g, k, r, w in L['runway']]
 rn_tree = STRtree([r[0] for r in RUN])
 log('roads', len(ROADS), 'rails', len(RAILS), 'runways', len(RUN))
 
-# bridge deck profiles: clearance above filled terrain/water. Long water spans keep ship clearance
-# even when OSM layer is 1 (Golden Gate). Ocean tiles that carry a deck are kept so the span can cross the strait.
 WET = shapely.union_all([g for g in ocean_parts + wt_geo if not g.is_empty]) if (ocean_parts or wt_geo) else Polygon()
 if not WET.is_empty: shapely.prepare(WET)
 def wet_at(x, n):
     if WET.is_empty: return np.zeros(np.shape(x), bool)
     return shapely.contains_xy(WET, x, n)
-def bridge_ground(x, n):
-    # Water, or a LiDAR hit on the deck just off the shore, sits at the tide line.
-    wet = wet_at(x, n)
-    if np.isscalar(x) or np.ndim(x) == 0:
-        h = float(height(x, n))
-        if bool(wet): return 1.15
-        if h > 24 and not WET.is_empty and shapely.Point(float(x), float(n)).distance(WET) < 36: return 1.15
-        return h
-    x = np.asarray(x, float); n = np.asarray(n, float); wet = np.asarray(wet, bool)
-    out = np.array(height(x, n), float)
-    if WET.is_empty: return out
-    near = (~wet) & (out > 24) & (shapely.distance(shapely.points(x, n), WET) < 36)
-    out[wet | near] = 1.15
-    return out
-def deck_clearance(ll, lyr, wet_frac, cl):
-    try: ly = max(0.0, float(lyr))
-    except Exception: ly = 1.0
-    base = (5.2 if cl <= 2 else 4.4) + 3.0 * max(ly, 1.0)
-    if wet_frac > 0.12 and ll > 160: base = max(base, min(68.0, 7.5 + ll * 0.03))
-    return base
-def profile(g, br, cl=3, lyr=1):
-    ll = g.length; m = max(2, int(math.ceil(ll / 8)) + 1); s = np.linspace(0, ll, m)
-    p = shapely.get_coordinates(shapely.line_interpolate_point(g, s)); zg = height(p[:, 0], p[:, 1])
-    if not br: return s, p, zg
-    wet = wet_at(p[:, 0], p[:, 1]); clr = deck_clearance(ll, lyr, float(wet.mean()) if len(wet) else 0.0, cl)
-    if cl <= 1 and ll > 180 and len(wet) and float(wet.mean()) > 0.12:
-        zg = bridge_ground(p[:, 0], p[:, 1])
-        return s, p, np.full(m, float(np.median(zg[wet])) + clr)
-    zg = np.where(wet, bridge_ground(p[:, 0], p[:, 1]), zg)
-    u = s / max(ll, 1e-6); ramp = np.sin(np.clip(u, 0, 1) * math.pi)
-    z = zg + np.maximum(0.7, clr * np.where(wet, np.maximum(ramp, 0.88), ramp))
-    if m > 4: z = ndimage.gaussian_filter1d(z, 1.15, mode='nearest')
-    return s, p, z
-def key(c): return (round(c[0] * 4), round(c[1] * 4))
-PROF = {}; NODES = collections.defaultdict(list); LEVEL = set()
-for i, r in enumerate(ROADS):
-    if r[4]:
-        s, p, z = profile(r[0], True, r[1], r[5]); PROF[('r', i)] = [s, p, z]
-        if r[1] <= 1 and r[0].length > 180 and len(z) and float(np.ptp(z)) < 0.05: LEVEL.add(('r', i))
-        NODES[key(p[0])].append(('r', i, 0)); NODES[key(p[-1])].append(('r', i, -1))
-for i, r in enumerate(RAILS):
-    if r[2]:
-        s, p, z = profile(r[0], True, 2, 1); PROF[('t', i)] = [s, p, z]
-        NODES[key(p[0])].append(('t', i, 0)); NODES[key(p[-1])].append(('t', i, -1))
-ground_nodes = set()
-for r in ROADS:
-    if not r[4]:
-        for c in (r[0].coords[0], r[0].coords[-1]): ground_nodes.add(key(c))
-for r in RAILS:
-    if not r[2]:
-        for c in (r[0].coords[0], r[0].coords[-1]): ground_nodes.add(key(c))
-NH = {}
-for k, ends in NODES.items():
-    zs = [PROF[(t, i)][2][e] for t, i, e in ends]; zg = float(height(k[0] / 4, k[1] / 4))
-    joined = len(ends) > 1
-    NH[k] = zg + 0.35 if (k in ground_nodes or not joined) else float(np.max(zs))
-for (t, i), (s, p, z) in PROF.items():
-    a, b = NH[key(p[0])], NH[key(p[-1])]; LN = max(s[-1], 1e-6)
-    da, db = a - z[0], b - z[-1]; R = min(LN / 2, 90)
-    z = z + da * np.clip(1 - s / R, 0, 1) + db * np.clip(1 - (LN - s) / R, 0, 1)
-    if len(z) > 5: z = ndimage.gaussian_filter1d(z, 1.4, mode='nearest'); z[0], z[-1] = a, b
-    elif LN < 40: z = np.interp(s, [0, LN], [a, b])
-    if (t, i) not in LEVEL and LN > 180 and min(a, b) > 20:
-        z = np.interp(s, [0, LN], [a, b])
-    PROF[(t, i)][2] = z
-def deck_z(g, tag, k, c):
-    s, _, z = PROF[(tag, k)]
-    return np.interp([shapely.line_locate_point(g, shapely.points(q)) for q in c], s, z)
-def snap_walk_decks():
-    cars = [i for i, r in enumerate(ROADS) if r[4] and r[1] <= 1 and ('r', i) in PROF]
-    if not cars: return
-    tree = STRtree([ROADS[i][0] for i in cars])
-    for i, r in enumerate(ROADS):
-        if not r[4] or r[1] < 6 or ('r', i) not in PROF: continue
-        g = r[0]; j = int(tree.nearest(g)); ck = cars[j]
-        if g.distance(ROADS[ck][0]) > 24: continue
-        s, p, z = PROF[('r', i)]
-        PROF[('r', i)][2] = deck_z(ROADS[ck][0], 'r', ck, p)
-snap_walk_decks()
 def bridges_in(bx):
     for tag, tree in (('r', rd_tree), ('t', rl_tree)):
         for k in tree.query(bx, predicate='intersects'):
             if (tag, k) in PROF: return True
     return False
-log('bridges', sum(1 for k in PROF if k[0] == 'r'), sum(1 for k in PROF if k[0] == 't'))
 
 # ------------------------------------------------------------------ mesh helpers
 class Mesh:
@@ -359,9 +273,6 @@ def skirt_edges(mesh, g, bx, hf, depth, mat):
             V[0::4] = np.column_stack([a, za, 0 * za]); V[1::4] = np.column_stack([b, zb, 0 * zb]); V[2::4] = np.column_stack([a, za - depth, 0 * za]); V[3::4] = np.column_stack([b, zb - depth, 0 * zb])
             o = np.arange(n) * 4; mesh.add(V, np.tile([mat, 128, 0, 0], (4 * n, 1)), np.column_stack([o, o + 2, o + 1, o + 1, o + 2, o + 3]))
 
-SPAN_KINDS = {'suspension', 'cable-stayed', 'self-anchored_suspension', 'simple-suspension'}
-def span_mat(name):
-    return MAT['span'] if re.search(r'golden gate', name or '', re.I) else MAT['bridge']
 def beam(mesh, pts, rad, mat):
     pts = np.asarray(pts, float)
     if len(pts) < 2: return
@@ -423,7 +334,7 @@ def ground_tile(tx, ty):
             if seen_land is not None and not q.is_empty: q = shapely.intersection(q, seen_land)
             drape(ov_, q, cells, ct, MAT[c], height, rnd=k % 256)
     rk = [k for k in rd_tree.query(bx.buffer(20), predicate='intersects')]
-    surf = sorted([k for k in rk if not ROADS[k][4]], key=lambda k: (-ROADS[k][1], k))
+    surf = sorted([k for k in rk if ('r', k) not in PROF], key=lambda k: (-ROADS[k][1], k))
     def pieces(k):
         g = ROADS[k][0]
         for p in clip_lines(g, bx.buffer(0.01)):
@@ -475,14 +386,14 @@ def ground_tile(tx, ty):
                                 I = []
                                 for f in range(4): a_, b_ = f * 2, ((f + 1) % 4) * 2; I += [a_, b_, a_ + 1, b_, b_ + 1, a_ + 1]
                                 st.add(np.array(V), np.tile([bmat, 128, 0, 0], (8, 1)), I)
-                    if tag == 'r' and ROADS[k][4] and cl <= 1:
+                    if tag == 'r' and cl <= 1 and (ROADS[k][4] or k in DECK_LINK):
                         for side in (-1, 1):
                             rail = []
                             for j in range(len(c)):
                                 d = c[min(j + 1, len(c) - 1)] - c[max(j - 1, 0)]; d = d / (np.hypot(*d) + 1e-9); o = np.array([-d[1], d[0]])
                                 q = c[j] + o * side * (w * 0.5 + 0.35); rail.append([q[0], q[1], z[j] + 1.05])
                             beam(st, rail, 0.07, bmat)
-    emit_bridge_detail(st, bx, x0, n0)
+    features.emit_ground(sys.modules[__name__], st, bx, x0, n0)
     S_ = {**secs('b', base, x0 + 500, n0 + 500), **secs('o', ov_, x0 + 500, n0 + 500), **secs('s', st, x0 + 500, n0 + 500), **secs('w', wa, x0 + 500, n0 + 500)}
     if not S_: return None
     write(f'{OUT}/g/{tx}_{ty}.bin', {}, S_)
@@ -577,367 +488,6 @@ for k, (a, b) in enumerate(bt): BYT[(int(a), int(b))].append(k)
 BAREA = shapely.area(bg) if len(bg) else np.zeros(0)
 log('overture buildings', len(rows), 'osm buildings', len(OB), 'areas', len(HOODS))
 
-def load_bridge_spans():
-    cand = [k for k, r in enumerate(ROADS) if r[4] and r[1] <= 1 and BR_STRUCT[k] in SPAN_KINDS and r[0].length > 180]
-    keep = []
-    for k in sorted(cand, key=lambda i: -ROADS[i][0].length):
-        g = ROADS[k][0]
-        if any(g.distance(ROADS[j][0]) < 30 for j in keep): continue
-        keep.append(k)
-    return keep
-def load_bridge_towers(spans):
-    pieces = []
-    for g, tags in L.get('part', []):
-        if tags.get('tower:type') != 'bridge' and not (tags.get('man_made') == 'tower' and 'bridge' in (tags.get('tower:type') or '')): continue
-        ph = parse_num(tags.get('height')); mh = parse_num(tags.get('min_height')) or 0.0
-        if not ph or ph < 4: continue
-        pieces.append((g, ph, mh))
-    seed = [p[0] for p in pieces]
-    if seed:
-        stree = STRtree(seed)
-        for g, tags in L.get('part', []):
-            if tags.get('tower:type') == 'bridge': continue
-            ph = parse_num(tags.get('height')); mh = parse_num(tags.get('min_height')) or 0.0
-            if not ph or ph < 4: continue
-            if any(g.distance(seed[j]) < 18 for j in stree.query(g.buffer(18), predicate='intersects')): pieces.append((g, ph, mh))
-    clusters = []
-    for g, ph, mh in pieces:
-        c = g.centroid; hit = None
-        for clu in clusters:
-            if math.hypot(c.x - clu['x'], c.y - clu['y']) < 36: hit = clu; break
-        if hit is None:
-            hit = {'x': c.x, 'y': c.y, 'top': 0.0, 'pieces': [], 'mat': MAT['bridge']}; clusters.append(hit)
-        z0 = float(bridge_ground(c.x, c.y))
-        hit['pieces'].append((g, z0 + mh, z0 + ph)); hit['top'] = max(hit['top'], z0 + ph)
-        hit['x'] = (hit['x'] + c.x) * 0.5; hit['y'] = (hit['y'] + c.y) * 0.5
-    span_geoms = [ROADS[k][0] for k in spans]
-    stree = STRtree(span_geoms) if span_geoms else None
-    if stree is not None:
-        for k, g in enumerate(bg):
-            h = rows[k][0]
-            if not h or h < 90 or BAREA[k] > 3500 or BAREA[k] < 40: continue
-            x, n = cent[k]
-            near = stree.query(shapely.Point(x, n).buffer(42), predicate='intersects')
-            if not len(near): continue
-            if any(math.hypot(x - c['x'], n - c['y']) < 40 for c in clusters): continue
-            z0 = float(bridge_ground(x, n)); nm = rows[k][7] or ''
-            clusters.append({'x': float(x), 'y': float(n), 'top': z0 + float(h), 'pieces': [(g, z0, z0 + float(h))], 'mat': span_mat(nm), 'solid': True})
-    for clu in clusters:
-        if stree is None: continue
-        j = stree.nearest(shapely.Point(clu['x'], clu['y']))
-        if span_geoms[j].distance(shapely.Point(clu['x'], clu['y'])) < 55:
-            clu['mat'] = span_mat(ROADS[spans[j]][8])
-    return clusters
-def load_bridge_masses(spans):
-    span_geoms = [ROADS[k][0] for k in spans]
-    if not span_geoms: return []
-    stree = STRtree(span_geoms); out = []
-    for g, _bt, nm, ht, _lv, _rs in L.get('osm_building', []):
-        if not re.search(r'\b(anchor|anchorage|pylon)\b', nm or '', re.I): continue
-        c = g.centroid; j = int(stree.nearest(shapely.Point(c.x, c.y)))
-        if span_geoms[j].distance(shapely.Point(c.x, c.y)) > 140: continue
-        k = spans[j]; p = span_geoms[j].interpolate(span_geoms[j].project(shapely.Point(c.x, c.y)))
-        z0 = float(bridge_ground(c.x, c.y)); deck = float(deck_z(span_geoms[j], 'r', k, np.array([[p.x, p.y]]))[0])
-        tagged = parse_num(ht)
-        if tagged and tagged > 2: top = z0 + tagged
-        elif re.search(r'pylon', nm or '', re.I): top = max(z0 + 28.0, deck + 16.0)
-        else: top = max(z0 + 18.0, deck + 2.5)
-        kind = 'pylon' if re.search(r'pylon', nm or '', re.I) else 'anchorage'
-        out.append({'g': g, 'z0': z0, 'z1': top, 'mat': span_mat(ROADS[k][8]), 'kind': kind})
-    return out
-def load_bridge_arches():
-    out, seen = [], set()
-    for g, _st, nm in L.get('bridge_span', []):
-        if not re.search(r'\barch\b', nm or '', re.I) or g is None or g.is_empty: continue
-        key = (round(g.centroid.x), round(g.centroid.y))
-        if key in seen: continue
-        seen.add(key)
-        coords = shapely.get_coordinates(g)[:, :2]
-        poly = Polygon(coords) if len(coords) >= 4 else g.buffer(10)
-        if not poly.is_valid: poly = poly.buffer(0)
-        if poly.is_empty or poly.area < 40: continue
-        out.append((poly, nm or ''))
-    return out
-def bridge_tower_building(g, h, x, n):
-    if TOWER_TREE is not None:
-        for j in TOWER_TREE.query(shapely.Point(x, n).buffer(28), predicate='intersects'):
-            if math.hypot(x - BRIDGE_TOWERS[j]['x'], n - BRIDGE_TOWERS[j]['y']) < 28: return True
-    if MASS_TREE is None: return False
-    for j in MASS_TREE.query(g, predicate='intersects'):
-        if g.intersection(BRIDGE_MASSES[j]['g']).area > min(g.area, BRIDGE_MASSES[j]['g'].area) * 0.35: return True
-    return False
-def span_side(g, s, side, off):
-    p = g.interpolate(s); q0, q1 = g.interpolate(max(0, s - 4)), g.interpolate(min(g.length, s + 4))
-    d = np.array([q1.x - q0.x, q1.y - q0.y]); d /= np.hypot(*d) + 1e-9
-    o = np.array([-d[1], d[0]]) * side * off
-    return np.array([p.x + o[0], p.y + o[1]])
-SPAN_CHAIN = {}
-def span_chain(k):
-    if k in SPAN_CHAIN: return SPAN_CHAIN[k]
-    name = (ROADS[k][8] or '').strip().lower()
-    parts = [k]; coords = [tuple(map(float, c)) for c in ROADS[k][0].coords]
-    seed0, seed1 = coords[0], coords[-1]
-    def near_tower(pt):
-        return any(math.hypot(pt[0] - tw['x'], pt[1] - tw['y']) < 48 for tw in BRIDGE_TOWERS)
-    def grow(at_start):
-        end = coords[0] if at_start else coords[-1]; best = None
-        for j, r in enumerate(ROADS):
-            if j in parts or not r[4] or r[1] > 1 or r[0].length < 20 or r[0].length > 900: continue
-            if (r[8] or '').strip().lower() != name or not name: continue
-            if BR_STRUCT[j] and BR_STRUCT[j] not in SPAN_KINDS: continue
-            cs = [tuple(map(float, c)) for c in r[0].coords]
-            d0 = math.hypot(cs[0][0] - end[0], cs[0][1] - end[1]); d1 = math.hypot(cs[-1][0] - end[0], cs[-1][1] - end[1])
-            d = min(d0, d1)
-            if d < 4 and (best is None or d < best[0]): best = (d, j, cs, d0 <= d1)
-        return best
-    while near_tower(seed0):
-        hit = grow(True)
-        if not hit: break
-        _, j, cs, start_near = hit
-        coords = (cs[::-1][:-1] if start_near else cs[:-1]) + coords; parts.append(j)
-    while near_tower(seed1):
-        hit = grow(False)
-        if not hit: break
-        _, j, cs, start_near = hit
-        coords = coords + (cs[1:] if start_near else cs[::-1][1:]); parts.append(j)
-    line = shapely.LineString(coords)
-    for m in BRIDGE_MASSES:
-        if m.get('kind') != 'anchorage': continue
-        c = m['g'].centroid
-        if line.distance(shapely.Point(c.x, c.y)) < 8: continue
-        d0 = math.hypot(coords[0][0] - c.x, coords[0][1] - c.y); d1 = math.hypot(coords[-1][0] - c.x, coords[-1][1] - c.y)
-        if d0 < 90 and d0 <= d1: coords = [(float(c.x), float(c.y))] + coords
-        elif d1 < 90: coords = coords + [(float(c.x), float(c.y))]
-        line = shapely.LineString(coords)
-    SPAN_CHAIN[k] = (line, parts)
-    return SPAN_CHAIN[k]
-def chain_deck(parts, x, y):
-    pt = shapely.Point(x, y); j = min(parts, key=lambda i: ROADS[i][0].distance(pt))
-    gj = ROADS[j][0]; p = gj.interpolate(gj.project(pt))
-    return float(deck_z(gj, 'r', j, np.array([[p.x, p.y]]))[0])
-def span_cable_range(line, towers):
-    s0, s1 = towers[0][0], towers[-1][0]; left, right = [], []
-    for m in BRIDGE_MASSES:
-        if m.get('kind') != 'anchorage': continue
-        c = m['g'].centroid; pt = shapely.Point(c.x, c.y)
-        if line.distance(pt) > 90: continue
-        s = float(line.project(pt))
-        if s < s0 - 40: left.append(s)
-        elif s > s1 + 40: right.append(s)
-    lo = max(left) if left else 0.0; hi = min(right) if right else float(line.length)
-    left_p, right_p = [], []
-    for m in BRIDGE_MASSES:
-        if m.get('kind') != 'pylon': continue
-        c = m['g'].centroid; pt = shapely.Point(c.x, c.y)
-        if line.distance(pt) > 80: continue
-        s = float(line.project(pt))
-        if s0 - 520 < s < s0 - 180: left_p.append(s)
-        elif s1 + 180 < s < s1 + 520: right_p.append(s)
-    if left_p and right_p:
-        lo, hi = max(left_p), min(right_p)
-    left, right = s0 - lo, hi - s1
-    if left > 40 and right > 40 and abs(left - right) > 24:
-        side = min(left, right); lo, hi = s0 - side, s1 + side
-    return lo, hi
-def span_cable_nodes(line, towers, lo, hi):
-    stations = [(float(s), tw) for s, tw in towers]
-    for m in BRIDGE_MASSES:
-        if m.get('kind') != 'anchorage': continue
-        c = m['g'].centroid; pt = shapely.Point(c.x, c.y)
-        if line.distance(pt) > 90: continue
-        s = float(line.project(pt))
-        if not (lo + 40 < s < hi - 40): continue
-        if any(abs(s - t) < 55 for t, _tw in stations): continue
-        stations.append((s, None))
-    stations.sort(key=lambda x: x[0])
-    return [(lo, None)] + stations + [(hi, None)]
-def keep_bridge_mass(mass):
-    if mass.get('kind') != 'pylon': return True
-    c = mass['g'].centroid; pt = shapely.Point(c.x, c.y)
-    for k in SPAN_ROADS:
-        if BR_STRUCT[k] not in ('suspension', 'simple-suspension'): continue
-        line, _parts = span_chain(k)
-        if line.distance(pt) > 90: continue
-        towers = [(float(line.project(shapely.Point(tw['x'], tw['y']))), tw) for tw in BRIDGE_TOWERS if line.distance(shapely.Point(tw['x'], tw['y'])) <= 48]
-        towers.sort(key=lambda x: x[0])
-        if len(towers) < 2: continue
-        lo, hi = span_cable_range(line, towers)
-        if lo - 40 <= float(line.project(pt)) <= hi + 40: return True
-    return False
-def match_tower_tops(spans):
-    for k in spans:
-        near = [tw for tw in BRIDGE_TOWERS if ROADS[k][0].distance(shapely.Point(tw['x'], tw['y'])) <= 48]
-        if len(near) < 2: continue
-        tops = [tw['top'] for tw in near]
-        top = max(tops)
-        for tw in near:
-            d = top - tw['top']
-            if d <= 0: continue
-            tw['pieces'] = [(g, z0, z1 + d) for g, z0, z1 in tw['pieces']]; tw['top'] = top
-def level_suspension_decks():
-    for k in SPAN_ROADS:
-        if BR_STRUCT[k] not in ('suspension', 'simple-suspension'): continue
-        line, parts = span_chain(k); towers = []
-        for tw in BRIDGE_TOWERS:
-            pt = shapely.Point(tw['x'], tw['y'])
-            if line.distance(pt) <= 48: towers.append((float(line.project(pt)), tw))
-        towers.sort(key=lambda x: x[0])
-        if len(towers) < 2: continue
-        lo, hi = span_cable_range(line, towers)
-        if hi - lo < 200: continue
-        mid = line.interpolate((towers[0][0] + towers[-1][0]) * 0.5); target = chain_deck(parts, mid.x, mid.y)
-        name = (ROADS[k][8] or '').strip().lower()
-        for i, r in enumerate(ROADS):
-            if not r[4] or r[1] > 1 or ('r', i) not in PROF: continue
-            if (r[8] or '').strip().lower() != name or r[0].distance(line) > 60: continue
-            s, p, z = PROF[('r', i)]; zn = np.array(z, float)
-            stations = np.array([line.project(shapely.Point(float(q[0]), float(q[1]))) for q in p])
-            inside = (stations >= lo - 6) & (stations <= hi + 6); zn[inside] = target
-            for n, cs in enumerate(stations):
-                if inside[n]: continue
-                if cs < lo and lo - cs < 90:
-                    t = (lo - cs) / 90; zn[n] = target * (1 - t) + float(z[n]) * t
-                elif cs > hi and cs - hi < 90:
-                    t = (cs - hi) / 90; zn[n] = target * (1 - t) + float(z[n]) * t
-            PROF[('r', i)][2] = zn
-def raise_bridge_pylons():
-    for m in BRIDGE_MASSES:
-        if m.get('kind') != 'pylon': continue
-        c = m['g'].centroid; decks = []
-        for k in SPAN_ROADS:
-            if BR_STRUCT[k] not in ('suspension', 'simple-suspension'): continue
-            line, parts = span_chain(k)
-            if line.distance(shapely.Point(c.x, c.y)) < 90: decks.append(chain_deck(parts, c.x, c.y))
-        if decks: m['z1'] = max(decks) + 12.0
-def emit_truss(st, g, k, w, mat, bx, x0, n0):
-    if BR_STRUCT[k] not in ('suspension', 'self-anchored_suspension', 'simple-suspension'): return
-    depth, half = 7.4, w * 0.5 + 0.35
-    step = 14.0; nstep = max(2, int(g.length / step))
-    for side in (-1.0, 1.0):
-        upper, lower = [], []
-        for i in range(nstep + 1):
-            s = g.length * i / nstep; xy = span_side(g, s, side, half)
-            zd = float(deck_z(g, 'r', k, np.array([[g.interpolate(s).x, g.interpolate(s).y]]))[0])
-            upper.append([xy[0], xy[1], zd - 0.35]); lower.append([xy[0], xy[1], zd - depth])
-        for i in range(nstep):
-            if not in_tile(upper[i][0], upper[i][1], x0, n0, 16) and not in_tile(upper[i + 1][0], upper[i + 1][1], x0, n0, 16): continue
-            beam(st, [upper[i], upper[i + 1]], 0.16, mat); beam(st, [lower[i], lower[i + 1]], 0.18, mat)
-            beam(st, [upper[i], lower[i]], 0.09, mat)
-            beam(st, [upper[i], lower[i + 1]] if i % 2 == 0 else [lower[i], upper[i + 1]], 0.08, mat)
-def emit_sas_cable(st, g, k, w, mat, bx, x0, n0, towers):
-    s_tw, tw = towers[0]
-    if any(ROADS[j][0].length > g.length and ROADS[j][0].distance(shapely.Point(tw['x'], tw['y'])) < 48 for j in SPAN_ROADS if j != k): return
-    right, left = span_side(g, s_tw, 1.0, 1.0), span_side(g, s_tw, -1.0, 1.0)
-    side = 1.0 if math.hypot(right[0] - tw['x'], right[1] - tw['y']) <= math.hypot(left[0] - tw['x'], left[1] - tw['y']) else -1.0
-    off = max(4.0, g.distance(shapely.Point(tw['x'], tw['y'])))
-    def sas_end(direction):
-        s = s_tw; last = s_tw
-        while True:
-            nxt = s + direction * 16.0
-            if nxt < 0 or nxt > g.length or abs(nxt - s_tw) > 900: break
-            p = g.interpolate(nxt); zd = float(deck_z(g, 'r', k, np.array([[p.x, p.y]]))[0]); zg = float(height(p.x, p.y))
-            if zd - zg < 10 and not bool(wet_at(p.x, p.y)): break
-            s = nxt; last = nxt
-        return last
-    nodes = [sas_end(-1.0), s_tw, sas_end(1.0)]
-    for s0, s1 in zip(nodes, nodes[1:]):
-        if s1 - s0 < 40: continue
-        aa, bb = span_side(g, s0, side, off), span_side(g, s1, side, off)
-        pa, pb = g.interpolate(s0), g.interpolate(s1)
-        za = float(deck_z(g, 'r', k, np.array([[pa.x, pa.y]]))[0]) + 1.2
-        zb = float(deck_z(g, 'r', k, np.array([[pb.x, pb.y]]))[0]) + 1.2
-        if abs(s0 - s_tw) < 1: za = tw['top'] - 1.5
-        if abs(s1 - s_tw) < 1: zb = tw['top'] - 1.5
-        pm = g.interpolate((s0 + s1) * 0.5); zd = float(deck_z(g, 'r', k, np.array([[pm.x, pm.y]]))[0])
-        pts = parabola(aa, bb, za, zb, cable_zmid(za, zb, zd, False), max(8, int((s1 - s0) / 28)))
-        if bx.buffer(20).intersects(shapely.LineString(pts[:, :2])): beam(st, pts, 0.32, mat)
-        for s in np.arange(s0 + 16, s1 - 8, 18):
-            cable = span_side(g, float(s), side, off)
-            if not in_tile(cable[0], cable[1], x0, n0, 24): continue
-            zc = cable_z(pts, cable)
-            pj = g.interpolate(float(s)); zdj = float(deck_z(g, 'r', k, np.array([[pj.x, pj.y]]))[0])
-            beam(st, [[cable[0], cable[1], zc], [pj.x, pj.y, zdj + 0.4]], 0.055, mat)
-def emit_arches(st, bx):
-    for poly, nm in BRIDGE_ARCHES:
-        if not poly.intersects(bx.buffer(8)): continue
-        rect = poly.minimum_rotated_rectangle
-        rc = list(rect.exterior.coords); e0 = np.array(rc[1]) - np.array(rc[0]); e1 = np.array(rc[2]) - np.array(rc[1])
-        axis = e0 if np.hypot(*e0) >= np.hypot(*e1) else e1; axis = axis / (np.hypot(*axis) + 1e-9)
-        across = np.array([-axis[1], axis[0]]); c = np.array([poly.centroid.x, poly.centroid.y])
-        half_l = max(np.hypot(*e0), np.hypot(*e1)) * 0.5; half_w = min(np.hypot(*e0), np.hypot(*e1)) * 0.42
-        deck = None
-        for k in rd_tree.query(poly.buffer(24), predicate='intersects'):
-            if ROADS[k][4] and ROADS[k][1] <= 1: deck = k; break
-        mat = span_mat(ROADS[deck][8] if deck is not None else nm)
-        pts_n = max(10, int(half_l / 6))
-        for side in (-1.0, 1.0):
-            rib, posts = [], []
-            for i in range(pts_n + 1):
-                t = i / pts_n; along = (t - 0.5) * 2 * half_l
-                xy = c + axis * along + across * side * half_w
-                if deck is None: zd = float(height(xy[0], xy[1])) + 28
-                else:
-                    p = ROADS[deck][0].interpolate(ROADS[deck][0].project(shapely.Point(xy[0], xy[1])))
-                    zd = float(deck_z(ROADS[deck][0], 'r', deck, np.array([[p.x, p.y]]))[0])
-                rise = 34.0 * math.sin(math.pi * t)
-                rib.append([xy[0], xy[1], zd - 1.4 - (34.0 - rise)])
-                if 0 < i < pts_n and i % 2 == 0: posts.append((xy, zd, rib[-1][2]))
-            if bx.buffer(16).intersects(shapely.LineString([(p[0], p[1]) for p in rib])): beam(st, rib, 0.55, mat)
-            for xy, zd, zr in posts: beam(st, [[xy[0], xy[1], zr], [xy[0], xy[1], zd - 0.6]], 0.16, mat)
-def emit_bridge_detail(st, bx, x0, n0):
-    for tw in BRIDGE_TOWERS:
-        if not bx.buffer(30).intersects(shapely.Point(tw['x'], tw['y'])): continue
-        for g, z0, z1 in tw['pieces']:
-            if g.intersects(bx.buffer(4)): extrude_mesh(st, shapely.intersection(g, bx.buffer(8)), z0, z1, tw['mat'])
-    for mass in BRIDGE_MASSES:
-        if mass['g'].intersects(bx.buffer(4)) and keep_bridge_mass(mass):
-            extrude_mesh(st, shapely.intersection(mass['g'], bx.buffer(8)), mass['z0'], mass['z1'], mass['mat'])
-    emit_arches(st, bx)
-    for k in SPAN_ROADS:
-        g = ROADS[k][0]; w = ROADS[k][3]; mat = span_mat(ROADS[k][8])
-        line, parts = span_chain(k)
-        if not line.intersects(bx.buffer(40)): continue
-        for j in parts: emit_truss(st, ROADS[j][0], j, ROADS[j][3], mat, bx, x0, n0)
-        towers = []
-        for tw in BRIDGE_TOWERS:
-            pt = shapely.Point(tw['x'], tw['y'])
-            if line.distance(pt) > 48: continue
-            towers.append((line.project(pt), tw))
-        towers.sort(key=lambda x: x[0])
-        if BR_STRUCT[k] == 'self-anchored_suspension' and len(towers) == 1:
-            emit_sas_cable(st, g, k, w, mat, bx, x0, n0, towers); continue
-        if len(towers) < 2: continue
-        lo, hi = span_cable_range(line, towers)
-        off = max(w * 0.5 + 4.2, 11.0)
-        nodes = span_cable_nodes(line, towers, lo, hi)
-        for side in (-1.0, 1.0):
-            for (s0, a), (s1, b) in zip(nodes, nodes[1:]):
-                if s1 - s0 < 40: continue
-                pa, pb = line.interpolate(s0), line.interpolate(s1)
-                aa, bb = span_side(line, s0, side, off), span_side(line, s1, side, off)
-                za = a['top'] - 1.5 if a else chain_deck(parts, pa.x, pa.y) + 1.2
-                zb = b['top'] - 1.5 if b else chain_deck(parts, pb.x, pb.y) + 1.2
-                mid_s = (s0 + s1) * 0.5; pm = line.interpolate(mid_s)
-                zd = chain_deck(parts, pm.x, pm.y)
-                pts = parabola(aa, bb, za, zb, cable_zmid(za, zb, zd, bool(a and b)), max(8, int((s1 - s0) / 28)))
-                if bx.buffer(20).intersects(shapely.LineString(pts[:, :2])): beam(st, pts, 0.28, mat)
-                if a or b:
-                    for s in np.arange(s0 + 16, s1 - 8, 18):
-                        sp = span_side(line, float(s), side, off)
-                        if not in_tile(sp[0], sp[1], x0, n0, 8): continue
-                        zd = chain_deck(parts, sp[0], sp[1])
-                        beam(st, [[sp[0], sp[1], zd + 0.4], [sp[0], sp[1], cable_z(pts, sp)]], 0.055, mat)
-            if BR_STRUCT[k] == 'cable-stayed':
-                for s, tw in towers:
-                    top = np.array([tw['x'], tw['y'], tw['top'] - 2])
-                    for ds in range(-220, 221, 28):
-                        ss = min(g.length, max(0, s + ds))
-                        if abs(ss - s) < 20: continue
-                        q = g.interpolate(ss); sp = span_side(g, ss, side, off)
-                        zd = float(deck_z(g, 'r', k, np.array([[q.x, q.y]]))[0])
-                        if bx.buffer(12).intersects(shapely.LineString([(top[0], top[1]), (sp[0], sp[1])])):
-                            beam(st, [top, [sp[0], sp[1], zd + 0.6]], 0.08, mat)
-
 def hood_at(x, n):
     r = HTREE.query(shapely.points(x, n), predicate='within'); return HOODS[r[0]][0] if len(r) else ''
 
@@ -970,17 +520,7 @@ def landmark(nm):
     for rx, sty, tint in LANDMARKS:
         if rx.search(nm or ''): return sty, tint
     return None
-SPAN_ROADS = load_bridge_spans()
-BRIDGE_TOWERS = load_bridge_towers(SPAN_ROADS)
-match_tower_tops(SPAN_ROADS)
-BRIDGE_MASSES = load_bridge_masses(SPAN_ROADS)
-level_suspension_decks()
-snap_walk_decks()
-raise_bridge_pylons()
-BRIDGE_ARCHES = load_bridge_arches()
-TOWER_TREE = STRtree([shapely.Point(t['x'], t['y']) for t in BRIDGE_TOWERS]) if BRIDGE_TOWERS else None
-MASS_TREE = STRtree([m['g'] for m in BRIDGE_MASSES]) if BRIDGE_MASSES else None
-log('bridge spans', len(SPAN_ROADS), 'towers', len(BRIDGE_TOWERS), 'masses', len(BRIDGE_MASSES), 'arches', len(BRIDGE_ARCHES))
+features.prepare(sys.modules[__name__])
 
 def venue_hit(g, bcls):
     if bcls in ('stadium', 'arena', 'grandstand'): return True
@@ -1104,8 +644,6 @@ def building_tile(tx, ty):
     for k in ks:
         hgt, fl, minh, rs, sub, cls, parts, name, _ = rows[k]; g = bg[k]; x, n = cent[k]
         if BAREA[k] < 12: continue
-        if bridge_tower_building(g, hgt, x, n): continue
-        bld_geoms.append(g)
         osm_h, osm_fl, osm_nm, osm_ty = None, None, '', ''
         if OTREE is not None:
             hits = OTREE.query(g, predicate='intersects')
@@ -1152,6 +690,8 @@ def building_tile(tx, ty):
             large = BAREA[k] >= (2000 if bcls == 'grandstand' else 8000)
             if h is None or (large and h < floor_h): h = floor_h
         h = float(np.clip(h, 2.6, 120)); r = rnd01(x, n)
+        if features.skip_building(sys.modules[__name__], g, h, nm, x, n): continue
+        bld_geoms.append(g)
         lm = landmark(nm)
         for p in polys(g):
             c = shapely.get_coordinates(p); z0 = float(height(c[:, 0], c[:, 1]).min()); area = p.area
@@ -1183,6 +723,8 @@ def building_tile(tx, ty):
                     rec(*pp.bounds, z0 + base_h, z0 + top_h, pn or nm)
                     v, t = extrude(keep_shape(pp, 0.35), z0 + base_h, z0 + top_h); B.add(v, z0 + base_h, sty, r, t, z0 + top_h, ox, on, tint)
                     emit_mid(pp, z0 + base_h, z0 + top_h, sty, r, tint)
+
+    features.emit_buildings(sys.modules[__name__], tx, ty, B, M, rec, tall, bld_geoms, ox, on)
 
     out = None
     if B.n:
