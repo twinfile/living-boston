@@ -32,7 +32,7 @@ tab and enable them, and every push is checked the way this repository's are, yo
 
 Then check what it guessed:
 
-- **Bounds.** Widen them to take in the harbor, the airport or a neighbouring town. The centre must stay inside.
+- **Bounds.** Widen them to take in the harbor, the airport, a neighbouring town, or the land on both sides of a bridge. The centre must stay inside.
 - **`bake.json` "osm".** The address of an OpenStreetMap extract that covers the place. The command picks the smallest one in
   [Geofabrik](https://download.geofabrik.de/)'s list that holds your centre, and says so if your bounds reach past it, as they can
   near a border. If you widen the bounds, check the extract still contains them.

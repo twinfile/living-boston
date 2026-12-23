@@ -49,7 +49,7 @@ for o in fp:
         try: g = wkb.loads(fab.create_linestring(o), hex=True)
         except Exception: continue
         c = shapely.get_coordinates(g)
-        if not (inb(*c[0]) or inb(*c[-1])): continue
+        if c[:, 0].max() < W - PAD or c[:, 0].min() > E + PAD or c[:, 1].max() < S - PAD or c[:, 1].min() > N + PAD: continue
         g = to_local(g)
         br = t.get('bridge') not in (None, 'no'); tn = t.get('tunnel') not in (None, 'no') ; ly = t.get('layer', '0')
         if hw in ROAD:
