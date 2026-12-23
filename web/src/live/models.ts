@@ -81,10 +81,10 @@ export const vehicleDepth = new THREE.ShaderMaterial({ vertexShader: 'void main(
 /** One GPU-instanced batch per miniature. */
 export class Batch {
   mesh: THREE.InstancedMesh; n = 0; private tint: THREE.InstancedBufferAttribute; private state: THREE.InstancedBufferAttribute; cap: number;
-  constructor(private geo: THREE.BufferGeometry, private ghost: boolean, private parent: THREE.Group, private reg: (o: THREE.Object3D) => void, cap = 32) { this.cap = cap; this.mesh = null!; this.tint = null!; this.state = null!; this.make(); }
+  constructor(private geo: THREE.BufferGeometry, private ghost: boolean, private parent: THREE.Group, private reg: (o: THREE.Object3D) => void, private unreg: (o: THREE.Object3D) => void = () => {}, cap = 32) { this.cap = cap; this.mesh = null!; this.tint = null!; this.state = null!; this.make(); }
   private make() {
     const g = new THREE.BufferGeometry(); for (const k of ['position', 'normal', 'col', 'glow']) g.setAttribute(k, this.geo.getAttribute(k)); this.tint = new THREE.InstancedBufferAttribute(new Float32Array(this.cap * 3), 3); this.state = new THREE.InstancedBufferAttribute(new Float32Array(this.cap * 2), 2); g.setAttribute('iTint', this.tint); g.setAttribute('iState', this.state);
-    const m = new THREE.InstancedMesh(g, this.ghost ? ghostMat : vehicleMat, this.cap); m.frustumCulled = false; m.renderOrder = this.ghost ? 40 : 10; m.instanceMatrix.setUsage(THREE.DynamicDrawUsage); m.userData.depth = vehicleDepth; m.matrixAutoUpdate = false; if (this.mesh) { (m.instanceMatrix.array as Float32Array).set(this.mesh.instanceMatrix.array as Float32Array); this.parent.remove(this.mesh); this.mesh.dispose(); } this.mesh = m; this.parent.add(m); if (!this.ghost) this.reg(m);
+    const m = new THREE.InstancedMesh(g, this.ghost ? ghostMat : vehicleMat, this.cap); m.frustumCulled = false; m.renderOrder = this.ghost ? 40 : 10; m.instanceMatrix.setUsage(THREE.DynamicDrawUsage); m.userData.depth = vehicleDepth; m.matrixAutoUpdate = false; if (this.mesh) { (m.instanceMatrix.array as Float32Array).set(this.mesh.instanceMatrix.array as Float32Array); this.parent.remove(this.mesh); if (!this.ghost) this.unreg(this.mesh); this.mesh.dispose(); } this.mesh = m; this.parent.add(m); if (!this.ghost) this.reg(m);
   }
   add(m: THREE.Matrix4, c: THREE.Color, seed: number, sel: number) {
     if (this.n >= this.cap) { const t = this.tint.array.slice(0), s = this.state.array.slice(0); this.cap *= 2; this.make(); (this.tint.array as Float32Array).set(t); (this.state.array as Float32Array).set(s); }
