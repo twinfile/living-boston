@@ -119,7 +119,7 @@ describe('geometry', () => {
 });
 
 describe('city frame', () => {
-  it('covers Greater Boston from Harvard to Boston Light and Logan', () => {
+  it.skipIf(CITY.id !== 'boston')('covers Greater Boston from Harvard to Boston Light and Logan', () => {
     const { south, west, north, east } = CITY.bounds;
     const inside = (lat: number, lon: number) => lat >= south && lat <= north && lon >= west && lon <= east;
     expect(inside(42.3736, -71.119)).toBe(true);
