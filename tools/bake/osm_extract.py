@@ -6,7 +6,8 @@ from geo import *
 pbf, out = sys.argv[1], sys.argv[2]
 fab = osmium.geom.WKBFactory()
 PAD = 0.015
-L = {k: [] for k in ('road', 'rail', 'area', 'water', 'waterway', 'pier', 'tree', 'lamp', 'place', 'poi', 'runway', 'barrier', 'named_building', 'osm_building', 'part')}
+L = {k: [] for k in ('road', 'rail', 'area', 'water', 'waterway', 'pier', 'tree', 'lamp', 'place', 'poi', 'runway', 'barrier', 'named_building', 'osm_building', 'part', 'wheel')}
+def is_wheel(t): return t.get('attraction') == 'big_wheel' or t.get('man_made') in ('ferris_wheel', 'big_wheel')
 ROAD = {'motorway':0,'motorway_link':0,'trunk':1,'trunk_link':1,'primary':2,'primary_link':2,'secondary':3,'secondary_link':3,'tertiary':4,'tertiary_link':4,
         'residential':5,'unclassified':5,'living_street':5,'service':6,'pedestrian':7,'footway':8,'cycleway':8,'path':8,'steps':8,'busway':4,'track':9}
 AREA = {('leisure','park'):'park',('leisure','garden'):'park',('leisure','golf_course'):'golf',('leisure','pitch'):'pitch',('leisure','track'):'track',('leisure','playground'):'playground',
@@ -37,6 +38,7 @@ for o in fp:
             for k, vs in POI.items():
                 if t.get(k) in vs: L['poi'].append((x, y, k, t[k], t['name'], t.get('wikidata', ''), 0.0, 'n%d' % o.id)); break
         if t.get('man_made') == 'lighthouse' and 'name' not in t: L['poi'].append((x, y, 'man_made', 'lighthouse', 'Lighthouse', '', 0.0, 'n%d' % o.id))
+        if is_wheel(t): L['wheel'].append((shapely.Point(x, y), t.get('name', ''), t.get('height', ''), t.get('direction', ''), 'n%d' % o.id))
         continue
     if o.is_way():
         hw, rw, ww = t.get('highway'), t.get('railway'), t.get('waterway')
@@ -59,7 +61,7 @@ for o in fp:
         continue
     if o.is_area():
         nat, mm, lu, b = t.get('natural'), t.get('man_made'), t.get('landuse'), t.get('building')
-        want = nat == 'water' or t.get('waterway') in ('riverbank', 'dock') or lu in ('reservoir', 'basin') or mm in ('pier', 'breakwater', 'quay', 'groyne') or bool(b) or 'building:part' in t
+        want = nat == 'water' or t.get('waterway') in ('riverbank', 'dock') or lu in ('reservoir', 'basin') or mm in ('pier', 'breakwater', 'quay', 'groyne') or bool(b) or 'building:part' in t or is_wheel(t)
         cls = None
         for (k, v), c in AREA.items():
             if t.get(k) == v: cls = c; break
@@ -90,5 +92,6 @@ for o in fp:
             L['osm_building'].append((g, b, nm, ht, lv, rs))
         if poi:
             r = g.representative_point(); L['poi'].append((r.x, r.y, poi[0], poi[1], t['name'], t.get('wikidata', ''), g.area, 'a%d' % o.id))
+        if is_wheel(t): L['wheel'].append((g, t.get('name', ''), t.get('height', ''), t.get('direction', ''), 'a%d' % o.id))
 print({k: len(v) for k, v in L.items()}, round(time.time() - t0), flush=True)
 pickle.dump(L, open(out, 'wb'), protocol=5)

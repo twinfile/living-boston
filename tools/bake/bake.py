@@ -462,6 +462,98 @@ def gable(c, z0, eave, ridge, hip, below=4.0):
     I += [4, 5, 8, 4, 8, 9, 6, 7, 9, 6, 9, 8, 5, 6, 8, 7, 4, 9]
     return V, np.array(I)
 
+def wheel_area(g):
+    return g is not None and (not g.is_empty) and g.geom_type != 'Point' and g.area >= 8
+def load_wheels(rows):
+    raw = []
+    for g, nm, ht, direc, oid in rows or []:
+        if g is None or g.is_empty: continue
+        raw.append((g, nm or '', ht or '', direc or '', oid or ''))
+    areas = [w for w in raw if wheel_area(w[0])]
+    out = list(areas)
+    for w in raw:
+        if wheel_area(w[0]): continue
+        p = w[0] if w[0].geom_type == 'Point' else w[0].centroid
+        if any(a[0].distance(p) < 25 for a in areas): continue
+        out.append(w)
+    return out
+WHEELS = load_wheels(L.get('wheel', []))
+WTREE = STRtree([(w[0] if wheel_area(w[0]) else (w[0] if w[0].geom_type == 'Point' else w[0].centroid).buffer(18)) for w in WHEELS]) if WHEELS else None
+WHEELS_BY_TILE = collections.defaultdict(list)
+for i, w in enumerate(WHEELS):
+    p = w[0].centroid if w[0].geom_type != 'Point' else w[0]
+    WHEELS_BY_TILE[(int(p.x // TILE), int(p.y // TILE))].append(i)
+log('wheels', len(WHEELS))
+def wheel_covers(g, h, nm):
+    if WTREE is None: return False
+    for j in WTREE.query(g, predicate='intersects'):
+        wg, wn, *_ = WHEELS[j]
+        if wn and nm and wn.lower() == nm.lower(): return True
+        if not wheel_area(wg):
+            p = wg if wg.geom_type == 'Point' else wg.centroid
+            if g.distance(p) < 12 and (h is None or h > 20): return True
+            continue
+        try: ov = g.intersection(wg).area
+        except Exception: continue
+        if ov > 0.45 * min(g.area, wg.area): return True
+        if ov > 40 and h is not None and h > 24: return True
+    return False
+def wheel_pose(g, ht, direc):
+    h = parse_num(ht); face = parse_num(direc)
+    if wheel_area(g):
+        p = g if g.geom_type == 'Polygon' else next(polys(g), None)
+        o = obb(p) if p is not None else None
+        if o is None:
+            cx, cn = float(g.centroid.x), float(g.centroid.y); ux, un = 1.0, 0.0
+            diam = max(12.0, math.sqrt(max(g.area, 1.0)) * 2); thick = 6.0
+        else:
+            c, a, b, _ = o; cx, cn = float(c[:, 0].mean()), float(c[:, 1].mean())
+            d = c[1] - c[0]; ln = math.hypot(float(d[0]), float(d[1])) or 1.0
+            ux, un = float(d[0] / ln), float(d[1] / ln); diam, thick = float(a), max(float(b), 3.5)
+    else:
+        cx, cn = float(g.x), float(g.y)
+        diam = (h * 0.9) if h else 32.0; thick = max(4.5, diam * 0.12)
+        ang = math.radians(face if face is not None else 90.0)
+        fx, fn = math.sin(ang), math.cos(ang); ux, un = -fn, fx
+    if h is None: h = diam * 1.12
+    diam = min(diam, max(h * 0.98, 8.0)); R = max(4.0, diam / 2.0)
+    hub = max(R + 1.5, h - R)
+    return cx, cn, ux, un, R, thick, float(h), hub
+def add_box(V, I, origin, axes, half):
+    o = np.asarray(origin, float); A = np.asarray(axes, float); hlf = np.asarray(half, float); base = len(V)
+    for sx in (-1.0, 1.0):
+        for sy in (-1.0, 1.0):
+            for sz in (-1.0, 1.0):
+                V.append(o + sx * hlf[0] * A[0] + sy * hlf[1] * A[1] + sz * hlf[2] * A[2])
+    for a, b, c, d in ((0, 1, 3, 2), (4, 6, 7, 5), (0, 4, 5, 1), (2, 3, 7, 6), (0, 2, 6, 4), (1, 5, 7, 3)):
+        I.extend((base + a, base + b, base + c, base + a, base + c, base + d))
+def wheel_mesh(g, ht, direc):
+    cx, cn, ux, un, R, thick, h, hub = wheel_pose(g, ht, direc)
+    z0 = float(height(cx, cn)); vx, vn = -un, ux
+    U = np.array([ux, un, 0.0]); Vax = np.array([vx, vn, 0.0]); Z = np.array([0.0, 0.0, 1.0])
+    V, I = [], []; nseg = 28 if R > 20 else 20; nspk = 12 if R > 20 else 8
+    rim_w, rim_t = max(0.55, R * 0.018), max(0.45, thick * 0.22)
+    for k in range(nseg):
+        th = 2 * math.pi * k / nseg; s, c = math.sin(th), math.cos(th)
+        px, pn, pz = cx + ux * R * s, cn + un * R * s, z0 + hub + R * c
+        tang = np.array([ux * c, un * c, -s]); rad = np.array([ux * s, un * s, c])
+        add_box(V, I, (px, pn, pz), (tang, rad, Vax), (max(0.7, math.pi * R / nseg), rim_w, rim_t))
+        if k % 2 == 0:
+            cap_z = pz - max(1.6, R * 0.045)
+            add_box(V, I, (px, pn, cap_z), (U, Vax, Z), (max(1.1, R * 0.035), max(0.7, thick * 0.18), max(1.3, R * 0.04)))
+    for k in range(nspk):
+        th = 2 * math.pi * k / nspk; s, c = math.sin(th), math.cos(th)
+        mx, mn, mz = cx + ux * R * 0.5 * s, cn + un * R * 0.5 * s, z0 + hub + R * 0.5 * c
+        spoke = np.array([ux * s, un * s, c]); side = np.array([-un * c, ux * c, s])
+        add_box(V, I, (mx, mn, mz), (spoke, Vax, side), (R * 0.5, max(0.18, thick * 0.06), max(0.18, R * 0.012)))
+    add_box(V, I, (cx, cn, z0 + hub), (U, Vax, Z), (max(1.4, R * 0.06), max(1.1, thick * 0.28), max(1.4, R * 0.06)))
+    leg_h = hub; leg_off = max(thick * 0.55, R * 0.08)
+    for sgn in (-1.0, 1.0):
+        lx, ln = cx + vx * leg_off * sgn, cn + vn * leg_off * sgn
+        add_box(V, I, (lx, ln, z0 + leg_h * 0.5), (U, Vax, Z), (max(0.45, R * 0.018), max(0.45, thick * 0.08), leg_h * 0.5))
+    bounds = (cx - R - thick, cn - R - thick, cx + R + thick, cn + R + thick)
+    return np.asarray(V, float), np.asarray(I, 'i8'), z0, z0 + h, bounds
+
 # Index OSM tree nodes & lamps by tile
 OSM_TREES = collections.defaultdict(list)
 for x, y, lt, ht in L.get('tree', []):
@@ -538,6 +630,7 @@ def building_tile(tx, ty):
             elif BAREA[k] < 45: h = 3.4
             elif BAREA[k] < 240: h = 6.8 + rnd01(x, n) * 2.2
             else: h = 8.0
+        if wheel_covers(g, h, nm): continue
         h = float(np.clip(h, 2.6, 120)); r = rnd01(x, n)
         lm = landmark(nm)
         for p in polys(g):
@@ -559,6 +652,18 @@ def building_tile(tx, ty):
                 if ps.geom_type != 'Polygon' or not ps.is_valid: ps = p
                 v, t = extrude(ps, z0, z0 + h); B.add(v, z0, sty, r, t, z0 + h, ox, on, tint)
             emit_mid(p, z0, z0 + (h if sty else h * .9), sty, r, tint)
+
+    for i in WHEELS_BY_TILE.get((tx, ty), []):
+        wg, wn, wht, wdir, _ = WHEELS[i]
+        v, t, z0, top, bb = wheel_mesh(wg, wht, wdir)
+        lm = landmark(wn); sty_name, tint = lm if lm else ('structure', 9)
+        sty = STY[sty_name]; r = rnd01(bb[0], bb[1])
+        rec(*bb, z0, top, wn)
+        B.add(v, z0, sty, r, t, top, ox, on, tint)
+        M.add(v, z0, sty, r, t, top, ox, on, tint)
+        foot = wg if wheel_area(wg) else wg.buffer(max(8.0, (top - z0) * 0.35))
+        tall.append((v, z0, sty, r, t, top, float(foot.area), tint))
+        bld_geoms.append(foot)
 
     out = None
     if B.n:
