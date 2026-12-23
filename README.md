@@ -11,10 +11,6 @@ By [Philip Anderson](https://pja.fyi). Part of [Living World](https://world.pja.
 
 ![Downtown Boston, the harbor and Logan at golden hour](docs/media/skyline.jpg)
 
-It began as a question: what would a city look like if its open data were not a dashboard but a place? Boston publishes its buildings in
-3D, its trains by the second, its potholes, permits and tides. Living Boston puts them in one scene you can look at for an hour. It is
-an independent experiment built with AI-assisted development.
-
 | | |
 |---|---|
 | ![Back Bay after dark](docs/media/night.jpg) | ![A JetBlue A320 near Logan](docs/media/logan.jpg) |

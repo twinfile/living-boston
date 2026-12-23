@@ -6,58 +6,448 @@
   "region": "Greater Boston",
   "description": "A miniature Boston that runs on the real city's data.",
   "tz": "America/New_York",
-  "center": { "lat": 42.3554, "lon": -71.0605 },
-  "bounds": { "south": 42.15, "west": -71.34, "north": 42.58, "east": -70.74 },
-  "sea": [42.0, -71.15, 42.68, -70.2],
-  "air": { "lat": 42.36, "lon": -71.0, "nm": 60 },
+  "center": {
+    "lat": 42.3554,
+    "lon": -71.0605
+  },
+  "bounds": {
+    "south": 42.15,
+    "west": -71.34,
+    "north": 42.58,
+    "east": -70.74
+  },
+  "sea": [
+    42,
+    -71.15,
+    42.68,
+    -70.2
+  ],
+  "air": {
+    "lat": 42.36,
+    "lon": -71,
+    "nm": 60
+  },
   "airport": {
-    "icao": "KBOS", "iata": "BOS", "name": "Logan", "lat": 42.3643, "lon": -71.0052, "groundM": 5, "geoidM": -28,
+    "icao": "KBOS",
+    "iata": "BOS",
+    "name": "Logan",
+    "lat": 42.3643,
+    "lon": -71.0052,
+    "groundM": 5,
+    "geoidM": -28,
     "runways": [
-      ["4L", 42.357997, -71.014344, "22R", 42.378322, -71.004511],
-      ["4R", 42.351064, -71.011801, "22L", 42.376923, -70.999288],
-      ["9", 42.35580063, -71.01290131, "27", 42.36019897, -70.98770142],
-      ["14", 42.35660171, -71.0233002, "32", 42.34859848, -71.0082016],
-      ["15L", 42.373195, -71.008612, "33R", 42.368216, -71.001945],
-      ["15R", 42.3742981, -71.01789856, "33L", 42.354599, -70.9916]
+      [
+        "4L",
+        42.357997,
+        -71.014344,
+        "22R",
+        42.378322,
+        -71.004511
+      ],
+      [
+        "4R",
+        42.351064,
+        -71.011801,
+        "22L",
+        42.376923,
+        -70.999288
+      ],
+      [
+        "9",
+        42.35580063,
+        -71.01290131,
+        "27",
+        42.36019897,
+        -70.98770142
+      ],
+      [
+        "14",
+        42.35660171,
+        -71.0233002,
+        "32",
+        42.34859848,
+        -71.0082016
+      ],
+      [
+        "15L",
+        42.373195,
+        -71.008612,
+        "33R",
+        42.368216,
+        -71.001945
+      ],
+      [
+        "15R",
+        42.3742981,
+        -71.01789856,
+        "33L",
+        42.354599,
+        -70.9916
+      ]
     ]
   },
+  "feeds": {
+    "weather": {
+      "station": "KBOS",
+      "climateStation": "KBOS",
+      "climateLabel": "Logan",
+      "normalsStation": "BOSthr 9",
+      "normalsLabel": "Boston (NWS climate record since 1872)",
+      "recordsFromYear": 1872,
+      "airnow": {
+        "state": "MA",
+        "areas": [
+          "Boston Metro"
+        ]
+      },
+      "airSource": "EPA AirNow (Boston Metro), with CAMS model concentrations via Open-Meteo",
+      "radar": {
+        "south": 41.4,
+        "west": -72.4,
+        "north": 43.4,
+        "east": -69.6
+      }
+    },
+    "alerts": {
+      "zones": [
+        "MAZ005",
+        "MAZ006",
+        "MAZ007",
+        "MAZ013",
+        "MAZ014",
+        "MAZ015",
+        "MAZ016",
+        "MAZ018",
+        "MAZ019",
+        "MAC009",
+        "MAC017",
+        "MAC021",
+        "MAC023",
+        "MAC025",
+        "ANZ230",
+        "ANZ231",
+        "ANZ251"
+      ],
+      "office": "box",
+      "stormOffices": [
+        "BOX"
+      ]
+    },
+    "space": {
+      "auroraKp": 6
+    },
+    "holidays": {
+      "country": "US",
+      "counties": [
+        "US-MA"
+      ]
+    },
+    "internet": {
+      "ioda": {
+        "entityType": "region",
+        "entityCode": "4408",
+        "name": "Massachusetts"
+      },
+      "cloudflare": {
+        "location": "US",
+        "match": "Massachusetts|Boston|New England"
+      },
+      "networks": {
+        "AS3": "MIT",
+        "AS1742": "Harvard",
+        "AS111": "Boston University",
+        "AS156": "Northeastern"
+      }
+    }
+  },
+  "units": "us",
+  "seasons": "north",
   "view": {
-    "open": { "x": 260, "z": -400, "dist": 4300, "az": 58, "tilt": 24 },
-    "openPhone": { "x": 250, "z": -420, "dist": 5600, "az": 52, "tilt": 27 }
+    "open": {
+      "x": 260,
+      "z": -400,
+      "dist": 4300,
+      "az": 58,
+      "tilt": 24
+    },
+    "openPhone": {
+      "x": 250,
+      "z": -420,
+      "dist": 5600,
+      "az": 52,
+      "tilt": 27
+    }
   },
   "places": [
-    ["Downtown", { "x": 900, "z": -300, "dist": 5200, "az": 318, "tilt": 40 }],
-    ["Whole city", { "x": 1200, "z": 600, "dist": 24000, "az": 330, "tilt": 42 }],
-    ["Greater Boston", { "x": 1500, "z": 0, "dist": 82000, "az": 0, "tilt": 58 }],
-    ["Back Bay", { "x": -1500, "z": 500, "dist": 3000, "az": 70, "tilt": 34 }],
-    ["Fenway", { "x": -3020, "z": 990, "dist": 1700, "az": 40, "tilt": 36 }],
-    ["Charles River", { "x": -2000, "z": -300, "dist": 4200, "az": 80, "tilt": 26 }],
-    ["Beacon Hill", { "x": -350, "z": -330, "dist": 1900, "az": 340, "tilt": 38 }],
-    ["North End", { "x": 480, "z": -1150, "dist": 1900, "az": 20, "tilt": 36 }],
-    ["Seaport", { "x": 1450, "z": 420, "dist": 2600, "az": 300, "tilt": 34 }],
-    ["Inner Harbor", { "x": 1700, "z": -900, "dist": 5200, "az": 345, "tilt": 24 }],
-    ["Logan Airport", { "x": 4300, "z": -900, "dist": 6000, "az": 300, "tilt": 34 }],
-    ["Harbor Islands", { "x": 8200, "z": 3300, "dist": 12500, "az": 290, "tilt": 27 }],
-    ["Boston Light", { "x": 14050, "z": 3060, "dist": 1800, "az": 290, "tilt": 22 }],
-    ["Zakim Bridge", { "x": -180, "z": -1480, "dist": 1700, "az": 170, "tilt": 26 }],
-    ["Harvard Square", { "x": -4820, "z": -2030, "dist": 2200, "az": 20, "tilt": 40 }],
-    ["MIT & Kendall", { "x": -2250, "z": -700, "dist": 2500, "az": 330, "tilt": 36 }],
-    ["Tobin Bridge", { "x": 1050, "z": -3250, "dist": 2600, "az": 200, "tilt": 24 }],
-    ["Quincy Bay", { "x": 4200, "z": 8400, "dist": 11000, "az": 340, "tilt": 30 }]
+    [
+      "Downtown",
+      {
+        "x": 900,
+        "z": -300,
+        "dist": 5200,
+        "az": 318,
+        "tilt": 40
+      }
+    ],
+    [
+      "Whole city",
+      {
+        "x": 1200,
+        "z": 600,
+        "dist": 24000,
+        "az": 330,
+        "tilt": 42
+      }
+    ],
+    [
+      "Greater Boston",
+      {
+        "x": 1500,
+        "z": 0,
+        "dist": 82000,
+        "az": 0,
+        "tilt": 58
+      }
+    ],
+    [
+      "Back Bay",
+      {
+        "x": -1500,
+        "z": 500,
+        "dist": 3000,
+        "az": 70,
+        "tilt": 34
+      }
+    ],
+    [
+      "Fenway",
+      {
+        "x": -3020,
+        "z": 990,
+        "dist": 1700,
+        "az": 40,
+        "tilt": 36
+      }
+    ],
+    [
+      "Charles River",
+      {
+        "x": -2000,
+        "z": -300,
+        "dist": 4200,
+        "az": 80,
+        "tilt": 26
+      }
+    ],
+    [
+      "Beacon Hill",
+      {
+        "x": -350,
+        "z": -330,
+        "dist": 1900,
+        "az": 340,
+        "tilt": 38
+      }
+    ],
+    [
+      "North End",
+      {
+        "x": 480,
+        "z": -1150,
+        "dist": 1900,
+        "az": 20,
+        "tilt": 36
+      }
+    ],
+    [
+      "Seaport",
+      {
+        "x": 1450,
+        "z": 420,
+        "dist": 2600,
+        "az": 300,
+        "tilt": 34
+      }
+    ],
+    [
+      "Inner Harbor",
+      {
+        "x": 1700,
+        "z": -900,
+        "dist": 5200,
+        "az": 345,
+        "tilt": 24
+      }
+    ],
+    [
+      "Logan Airport",
+      {
+        "x": 4300,
+        "z": -900,
+        "dist": 6000,
+        "az": 300,
+        "tilt": 34
+      }
+    ],
+    [
+      "Harbor Islands",
+      {
+        "x": 8200,
+        "z": 3300,
+        "dist": 12500,
+        "az": 290,
+        "tilt": 27
+      }
+    ],
+    [
+      "Boston Light",
+      {
+        "x": 14050,
+        "z": 3060,
+        "dist": 1800,
+        "az": 290,
+        "tilt": 22
+      }
+    ],
+    [
+      "Zakim Bridge",
+      {
+        "x": -180,
+        "z": -1480,
+        "dist": 1700,
+        "az": 170,
+        "tilt": 26
+      }
+    ],
+    [
+      "Harvard Square",
+      {
+        "x": -4820,
+        "z": -2030,
+        "dist": 2200,
+        "az": 20,
+        "tilt": 40
+      }
+    ],
+    [
+      "MIT & Kendall",
+      {
+        "x": -2250,
+        "z": -700,
+        "dist": 2500,
+        "az": 330,
+        "tilt": 36
+      }
+    ],
+    [
+      "Tobin Bridge",
+      {
+        "x": 1050,
+        "z": -3250,
+        "dist": 2600,
+        "az": 200,
+        "tilt": 24
+      }
+    ],
+    [
+      "Quincy Bay",
+      {
+        "x": 4200,
+        "z": 8400,
+        "dist": 11000,
+        "az": 340,
+        "tilt": 30
+      }
+    ]
   ],
   "labels": {
     "water": [
-      ["Boston Harbor", 5200, 1900, 60], ["Massachusetts Bay", 24500, -4200, 200], ["Charles River", -1900, -330, 14],
-      ["Inner Harbor", 1750, -820, 12], ["Mystic River", -900, -4200, 14], ["Dorchester Bay", 2500, 4500, 24],
-      ["Quincy Bay", 5200, 8400, 24], ["Hingham Bay", 11800, 8000, 24], ["Fort Point Channel", 820, 620, 4],
-      ["Chelsea Creek", 3200, -3700, 8], ["Nantasket Roads", 12000, 4700, 30], ["Broad Sound", 8300, -7000, 60],
-      ["President Roads", 7300, 2300, 18]
+      [
+        "Boston Harbor",
+        5200,
+        1900,
+        60
+      ],
+      [
+        "Massachusetts Bay",
+        24500,
+        -4200,
+        200
+      ],
+      [
+        "Charles River",
+        -1900,
+        -330,
+        14
+      ],
+      [
+        "Inner Harbor",
+        1750,
+        -820,
+        12
+      ],
+      [
+        "Mystic River",
+        -900,
+        -4200,
+        14
+      ],
+      [
+        "Dorchester Bay",
+        2500,
+        4500,
+        24
+      ],
+      [
+        "Quincy Bay",
+        5200,
+        8400,
+        24
+      ],
+      [
+        "Hingham Bay",
+        11800,
+        8000,
+        24
+      ],
+      [
+        "Fort Point Channel",
+        820,
+        620,
+        4
+      ],
+      [
+        "Chelsea Creek",
+        3200,
+        -3700,
+        8
+      ],
+      [
+        "Nantasket Roads",
+        12000,
+        4700,
+        30
+      ],
+      [
+        "Broad Sound",
+        8300,
+        -7000,
+        60
+      ],
+      [
+        "President Roads",
+        7300,
+        2300,
+        18
+      ]
     ],
     "squares": "^(Kenmore|Copley|Harvard|Central|Inman|Kendall|Davis|Union|Porter|Nubian|Post Office|Maverick|Day|Andrew|Edward Everett|Teele|Ball|Magoun|Cleveland|Coolidge|Bowdoin|Scollay|Park Street|Powder House|Winter Hill|Bell)\\b"
   },
   "text": {
     "bikeshare": "Bluebikes",
-    "layers": { "bikes": "Bluebikes docks" },
+    "layers": {
+      "bikes": "Bluebikes docks"
+    },
     "picture": "Downtown Boston, the harbor and Logan airport as a 3D miniature at golden hour",
     "searchHint": "Try “Fenway Park”, “Green Line D”, “JBU”, “Route 39” or “tide”.",
     "more": [
@@ -71,22 +461,54 @@
     "buildingRest": "Footprint: OpenStreetMap and Overture. Height: USGS LiDAR 2013–14, OSM or City of Cambridge; may predate recent construction",
     "form": "City form is official and LiDAR survey data; colors, windows and trees are stylized.",
     "credits": [
-      "City form: City of Boston Planning Department (PDDL), © ", ["OpenStreetMap contributors", "https://www.openstreetmap.org/copyright"],
-      ", Overture Maps Foundation, City of Cambridge GIS, USGS 3DEP. Transit: MBTA and MassDOT. Aircraft: ", ["adsb.fi", "https://adsb.fi/"], " and ",
-      ["adsb.lol", "https://adsb.lol/"], " (ODbL). Weather and water: NOAA, NWS, USGS, ", ["Open-Meteo", "https://open-meteo.com/"], " (CC BY 4.0), ",
-      ["Iowa Environmental Mesonet", "https://mesonet.agron.iastate.edu/"], ", NERACOOS. Bikes: Bluebikes. Cities: Boston, Cambridge and Somerville open data. Science: ",
-      ["iNaturalist", "https://www.inaturalist.org/"], ", WHOI Robots4Whales, CelesTrak, IODA, RIPE NCC, TransitMatters. "
+      "City form: City of Boston Planning Department (PDDL), © ",
+      [
+        "OpenStreetMap contributors",
+        "https://www.openstreetmap.org/copyright"
+      ],
+      ", Overture Maps Foundation, City of Cambridge GIS, USGS 3DEP. Transit: MBTA and MassDOT. Aircraft: ",
+      [
+        "adsb.fi",
+        "https://adsb.fi/"
+      ],
+      " and ",
+      [
+        "adsb.lol",
+        "https://adsb.lol/"
+      ],
+      " (ODbL). Weather and water: NOAA, NWS, USGS, ",
+      [
+        "Open-Meteo",
+        "https://open-meteo.com/"
+      ],
+      " (CC BY 4.0), ",
+      [
+        "Iowa Environmental Mesonet",
+        "https://mesonet.agron.iastate.edu/"
+      ],
+      ", NERACOOS. Bikes: Bluebikes. Cities: Boston, Cambridge and Somerville open data. Science: ",
+      [
+        "iNaturalist",
+        "https://www.inaturalist.org/"
+      ],
+      ", WHOI Robots4Whales, CelesTrak, IODA, RIPE NCC, TransitMatters. "
     ],
     "standing": "A personal, non-commercial alpha built with AI-assisted development. Not affiliated with or endorsed by the MBTA, the City of Boston or any data provider. Not for navigation, safety or travel decisions. No accounts, no tracking."
   },
   "repo": "https://github.com/RealMithrandir/living-boston",
   "home": "https://boston.pja.fyi",
-  "by": { "name": "Philip Anderson", "url": "https://pja.fyi" },
+  "by": {
+    "name": "Philip Anderson",
+    "url": "https://pja.fyi"
+  },
   "newsletter": {
     "action": "https://buttondown.com/api/emails/embed-subscribe/pja",
     "tag": "living-boston",
     "label": "My newsletter: Living Boston updates, new cities and what I'm building next.",
     "note": "Every few weeks. Unsubscribe any time.",
-    "credit": ["Powered by Buttondown", "https://buttondown.com/refer/pja"]
+    "credit": [
+      "Powered by Buttondown",
+      "https://buttondown.com/refer/pja"
+    ]
   }
 }

@@ -96,7 +96,8 @@ def lanes(s, d):
     try: return max(1, min(8, int(float(s.split(';')[0]))))
     except Exception: return d
 ROADS = []
-for g, c, link, br, tn, ly, name, ln, ow, svc, ref, sw, hw, ms, _tl in L['road']:
+for row in L['road']:
+    g, c, link, br, tn, ly, name, ln, ow, svc, ref, sw, hw, ms, _tl = row[:15]
     if tn: continue
     one = ow in ('yes', '1', '-1')
     d = 1 if link else (DEFL[c] if (not one or c in (0,)) else max(1, DEFL[c] - (1 if c > 3 else 0)))
