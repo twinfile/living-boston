@@ -1,7 +1,7 @@
 """Bake features. Add a module here when a new map object needs its own parser."""
 from importlib import import_module
 
-NAMES = ('bridges', 'wheels')
+NAMES = ('bridges', 'wheels', 'stadium')
 
 def get_one_module(name):
     return import_module(f'features.{name}')
@@ -32,6 +32,9 @@ def prepare(host):
 def emit_ground(host, mesh, bx, x0, n0):
     for mod in get_many_modules(lambda m: getattr(m, 'emit_ground', None)):
         mod.emit_ground(host, mesh, bx, x0, n0)
+def emit_overlay(host, mesh, bx, cells, ct, height, land):
+    for mod in get_many_modules(lambda m: getattr(m, 'emit_overlay', None)):
+        mod.emit_overlay(host, mesh, bx, cells, ct, height, land)
 def skip_building(host, geom, height, name, x, n):
     return any(mod.skip_building(host, geom, height, name, x, n) for mod in get_many_modules(lambda m: getattr(m, 'skip_building', None)))
 def emit_buildings(host, tx, ty, full, mid, rec, tall, footprints, ox, on):

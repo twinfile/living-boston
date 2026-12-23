@@ -22,6 +22,7 @@ from multiprocessing import Pool
 sys.path.insert(0, __file__.rsplit('/', 1)[0])
 from geo import *
 import features
+from features import stadium
 
 GEO, OUT = sys.argv[1], sys.argv[2]
 # what only someone local knows, all optional: {"fresh": [names of dammed or fresh water], "dense": [area names], "landmarks": [[regex, style, tint]]}
@@ -333,6 +334,7 @@ def ground_tile(tx, ty):
             q = shapely.intersection(AREAS[k][0], bx)
             if seen_land is not None and not q.is_empty: q = shapely.intersection(q, seen_land)
             drape(ov_, q, cells, ct, MAT[c], height, rnd=k % 256)
+    features.emit_overlay(sys.modules[__name__], ov_, bx, cells, ct, height, seen_land)
     rk = [k for k in rd_tree.query(bx.buffer(20), predicate='intersects')]
     surf = sorted([k for k in rk if ('r', k) not in PROF], key=lambda k: (-ROADS[k][1], k))
     def pieces(k):
@@ -417,6 +419,7 @@ def far_tile(tx, ty):
     for c in area_order:
         for k in byc.get(c, []):
             g = AREAS[k][0].simplify(8); q = shapely.intersection(g if g.is_valid else g.buffer(0), bx); q = shapely.intersection(q, land); drape(ov_, q, cells, ct, MAT[c], height, rnd=k % 256)
+    features.emit_overlay(sys.modules[__name__], ov_, bx, cells, ct, height, land)
     for k in sorted(rd_tree.query(bx, predicate='intersects'), key=lambda k: -ROADS[k][1]):
         g, cl, mat, w, br, ly, one, nl, _, link, _ = ROADS[k]
         if cl > 4: continue
@@ -468,14 +471,6 @@ OTREE = STRtree([x[0] for x in OB]) if OB else None
 # Stadium POIs often sit on the leisure area, a few dozen metres off the seating bowl
 PN = [(g, tags.get('name')) for g, tags in L.get('part', []) if tags.get('name')]
 PTREE = STRtree([g for g, _ in PN]) if PN else None
-PART = []
-for g, tags in L.get('part', []):
-    ph = parse_num(tags.get('height')); fl = parse_num(tags.get('building:levels')); mh = parse_num(tags.get('min_height')) or 0.0
-    if ph is None and fl: ph = fl * 3.2 + 1.2
-    PART.append((g, tags.get('name') or '', ph, mh, tags.get('building:part') or ''))
-PART_TREE = STRtree([p[0] for p in PART]) if PART else None
-STAD = [(shapely.Point(x, y), n) for x, y, k, v, n, *_ in L.get('poi', []) if v == 'stadium' and n]
-STREE = STRtree([p for p, _ in STAD]) if STAD else None
 
 rows = con.execute(f"select height, num_floors, min_height, roof_shape, subtype, class, has_parts, name, wkb from '{GEO}/overture/building.parquet'").fetchall()
 bg = shapely.from_wkb([bytes(r[8]) for r in rows]) if rows else np.array([], dtype=object)
@@ -520,31 +515,6 @@ def landmark(nm):
     for rx, sty, tint in LANDMARKS:
         if rx.search(nm or ''): return sty, tint
     return None
-features.prepare(sys.modules[__name__])
-
-def venue_hit(g, bcls):
-    if bcls in ('stadium', 'arena', 'grandstand'): return True
-    if STREE is None: return False
-    for j in STREE.query(g.buffer(90), predicate='intersects'):
-        if g.distance(STAD[j][0]) <= 90: return True
-    return False
-def venue_name(g):
-    if STREE is None: return ''
-    best = None
-    for j in STREE.query(g.buffer(90), predicate='intersects'):
-        d = float(g.distance(STAD[j][0]))
-        if d > 90: continue
-        if best is None or d < best[0]: best = (d, STAD[j][1])
-    return best[1] if best else ''
-def detail_parts(g, area):
-    if PART_TREE is None: return []
-    out = []
-    for j in PART_TREE.query(g, predicate='intersects'):
-        pg, pn, ph, mh, pk = PART[j]
-        if pg.area > area * 0.7: continue
-        if g.intersection(pg).area < 20: continue
-        out.append((pg, pn, ph, mh, pk))
-    return out
 def keep_shape(p, tol):
     s = p.simplify(tol)
     if s.geom_type != 'Polygon' or not s.is_valid or (p.interiors and not s.interiors): return p
@@ -584,6 +554,7 @@ def obb(p):
     c = np.asarray(shapely.geometry.polygon.orient(r).exterior.coords)[:4, :2]; a, b = np.hypot(*(c[1] - c[0])), np.hypot(*(c[2] - c[1]))
     if a < b: c = np.roll(c, -1, axis=0); a, b = b, a
     return c, a, b, r.area
+features.prepare(sys.modules[__name__])
 def gable(c, z0, eave, ridge, hip, below=4.0):
     m1, m2 = (c[1] + c[2]) / 2, (c[3] + c[0]) / 2; d = m2 - m1; m1, m2 = m1 + d * hip, m2 - d * hip
     V = np.array([[*q, z0 - below] for q in c] + [[*q, eave] for q in c] + [[*m1, ridge], [*m2, ridge]])
@@ -658,7 +629,7 @@ def building_tile(tx, ty):
                 if fl_ and (osm_fl is None or fl_ > osm_fl): osm_fl = fl_
             if best_nm: osm_nm = best_nm
         if not (name or osm_nm):
-            osm_nm = venue_name(g)
+            osm_nm = stadium.venue_name(g)
         if not osm_nm and PTREE is not None:
             best = None
             for j in PTREE.query(g, predicate='intersects'):
@@ -684,22 +655,33 @@ def building_tile(tx, ty):
             elif BAREA[k] < 45: h = 3.4
             elif BAREA[k] < 240: h = 6.8 + rnd01(x, n) * 2.2
             else: h = 8.0
-        venue = venue_hit(g, bcls)
+        is_roof = bcls == 'roof' or cls == 'roof' or osm_ty == 'roof'
+        venue = stadium.venue_hit(g, bcls) and not is_roof
         if venue:
             floor_h = 16.0 if bcls == 'grandstand' else 28.0
             large = BAREA[k] >= (2000 if bcls == 'grandstand' else 8000)
             if h is None or (large and h < floor_h): h = floor_h
-        h = float(np.clip(h, 2.6, 120)); r = rnd01(x, n)
+        base = float(minh) if (minh and float(minh) > 0) else 0.0
+        host = stadium.roof_host(g) if is_roof else None
+        if is_roof:
+            if host and host[1] > 2 and base <= 0: base = host[1]
+            elif base <= 0: base = max(0.0, float(h or 4) - 1.6)
+            g = stadium.clip_roof(g, host[2] if host else None)
+        h = float(np.clip(h if h is not None else base + 2.6, 2.6, 120))
+        if h <= base: h = min(120.0, base + 1.6)
+        r = rnd01(x, n)
         if features.skip_building(sys.modules[__name__], g, h, nm, x, n): continue
         bld_geoms.append(g)
         lm = landmark(nm)
+        outdoor = venue and not stadium.indoor_venue(nm, bcls)
         for p in polys(g):
+            if outdoor: p = stadium.open_bowl(p, nm, bcls)
             c = shapely.get_coordinates(p); z0 = float(height(c[:, 0], c[:, 1]).min()); area = p.area
             sty_name, tint = lm if lm else (style(hood, h, area, bcls, sub or '', r), 0)
             sty = STY[sty_name]; o = obb(p)
             if o is None: continue
-            rec(*p.bounds, z0, z0 + h, nm)
-            pitched = (sty in (0, 1, 3) and area < 500 and o[3] and area / o[3] > 0.58 and 4.0 < h < 14.5 and o[2] > 3.8 and tint == 0)
+            rec(*p.bounds, z0 + base, z0 + h, nm)
+            pitched = (not is_roof and sty in (0, 1, 3) and area < 500 and o[3] and area / o[3] > 0.58 and 4.0 < h < 14.5 and o[2] > 3.8 and tint == 0 and base <= 0)
             if pitched:
                 rise = min(o[2] * .38, h * .38, 3.6) * (0.65 + r * .35); rise = min(rise, max(1.0, h - 2.6)); hip = 0.0 if r < .65 else min(.28, o[2] / o[1] * .38)
                 ps = p.simplify(0.6)
@@ -709,12 +691,16 @@ def building_tile(tx, ty):
                 B.add(v, z0, sty, r, t, z0 + h, ox, on, tint)
             else:
                 ps = keep_shape(p, 0.35)
-                v, t = extrude(ps, z0, z0 + h); B.add(v, z0, sty, r, t, z0 + h, ox, on, tint)
-            emit_mid(p, z0, z0 + (h if sty else h * .9), sty, r, tint)
+                v, t = extrude(ps, z0 + base, z0 + h); B.add(v, z0 + base, sty, r, t, z0 + h, ox, on, tint)
+            emit_mid(p, z0 + base, z0 + (h if sty else h * .9), sty, r, tint)
         if venue:
             sty_name, tint = lm if lm else ('modern', 0)
             sty = STY[sty_name]
-            for pg, pn, ph, mh, pk in detail_parts(g, BAREA[k]):
+            bowl = g
+            if outdoor:
+                punched = [stadium.open_bowl(p, nm, bcls) for p in polys(g)]
+                if punched: bowl = shapely.union_all(punched)
+            for pg, pn, ph, mh, pk in stadium.detail_parts(bowl, BAREA[k]):
                 top_h = ph if ph and ph > 2 else (h + 6 if pk == 'roof' else h)
                 base_h = mh if mh and mh > 0 else (h if pk == 'roof' else 0.0)
                 if top_h <= base_h: top_h = base_h + 4
@@ -813,10 +799,47 @@ def in_chunk(tx, ty, n, i, far=False):
         x0, y0 = math.floor(TX0 / 4), math.floor(TY0 / 4)
         return ((tx - x0) * 64 + (ty - y0)) % n == i
     return ((tx - TX0) * (TY1 - TY0 + 1) + (ty - TY0)) % n == i
+def clip_half(poly, axis, bound, keep_ge):
+    if len(poly) == 0: return []
+    out = []; prev = poly[-1]; prev_in = prev[axis] >= bound if keep_ge else prev[axis] <= bound
+    for cur in poly:
+        cur_in = cur[axis] >= bound if keep_ge else cur[axis] <= bound
+        if cur_in != prev_in:
+            den = cur[axis] - prev[axis]
+            t = 0.0 if abs(den) < 1e-12 else (bound - prev[axis]) / den
+            out.append(prev + (cur - prev) * t)
+        if cur_in: out.append(cur)
+        prev, prev_in = cur, cur_in
+    return out
+def clip_far_tri(tri, xmin, nmin, xmax, nmax):
+    poly = [tri[0], tri[1], tri[2]]
+    poly = clip_half(poly, 0, xmin, True); poly = clip_half(poly, 0, xmax, False)
+    poly = clip_half(poly, 1, nmin, True); poly = clip_half(poly, 1, nmax, False)
+    clean = []
+    for p in poly:
+        if not clean or np.hypot(p[0] - clean[-1][0], p[1] - clean[-1][1]) > 1e-4 or abs(p[2] - clean[-1][2]) > 1e-3: clean.append(p)
+    if len(clean) >= 2 and np.hypot(clean[0][0] - clean[-1][0], clean[0][1] - clean[-1][1]) < 1e-4 and abs(clean[0][2] - clean[-1][2]) < 1e-3: clean.pop()
+    return clean
 def write_far(far, man, tot):
-    for (tx, ty), items in far.items():
+    # int16 at 1/16 m only reaches 2048 m from the tile centre. A building on a 4 km edge can stick out past that and clamp into a straight wall.
+    split = collections.defaultdict(list)
+    for items in far.values():
+        for item in items:
+            v = item[0]
+            for ftx in range(math.floor(float(v[:, 0].min()) / 4000), math.floor(float(v[:, 0].max()) / 4000) + 1):
+                for fty in range(math.floor(float(v[:, 1].min()) / 4000), math.floor(float(v[:, 1].max()) / 4000) + 1):
+                    split[(ftx, fty)].append(item)
+    for (tx, ty), items in split.items():
         B = BMesh(); ox, on = tx * 4000 + 2000, ty * 4000 + 2000
-        for v, z0, sty, r, i, top, a, tint in items: B.add(v, z0, sty, r, i, top, ox, on, tint)
+        xmin, nmin, xmax, nmax = tx * 4000, ty * 4000, tx * 4000 + 4000, ty * 4000 + 4000
+        for v, z0, sty, r, i, top, a, tint in items:
+            vv, ii = [], []
+            for tri in np.asarray(i, 'i8').reshape(-1, 3):
+                poly = clip_far_tri(v[tri], xmin, nmin, xmax, nmax)
+                if len(poly) < 3: continue
+                base = len(vv); vv.extend(poly)
+                for k in range(1, len(poly) - 1): ii += [base, base + k, base + k + 1]
+            if len(vv) >= 3: B.add(np.asarray(vv), z0, sty, r, ii, top, ox, on, tint)
         if B.n: write(f'{OUT}/l/{tx}_{ty}.bin', {}, B.secs()); man['l'].append((tx, ty)); tot['lv'] += B.n
 def write_meta(man):
     HG16 = np.round(HG * Q).astype('<i2')
