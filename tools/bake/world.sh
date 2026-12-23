@@ -18,7 +18,12 @@ case "$OSM" in *REGION-latest*) echo "$C/bake.json still has the placeholder in 
 get "$OSM" "$G/osm/region.osm.pbf"
 i=0; cfg gtfs | while read -r u; do [ -n "$u" ] || continue; get "$u" "$G/misc/gtfs_$i.zip" || echo "could not fetch $u; its lines will be missing"; i=$((i + 1)); done
 [ -s "$G/overture/water.parquet" ] || "$PY" $B/fetch_overture.py "$G/overture"
-[ -s "$G/osm/layers.pkl" ] || "$PY" $B/osm_extract.py "$G/osm/region.osm.pbf" "$G/osm/layers.pkl"
+need_extract=0
+[ -s "$G/osm/layers.pkl" ] || need_extract=1
+if [ "$need_extract" = 0 ]; then
+  "$PY" -c "import pickle,sys; sys.exit(0 if pickle.load(open(sys.argv[1],'rb')).get('bridge') else 1)" "$G/osm/layers.pkl" || need_extract=1
+fi
+[ "$need_extract" = 0 ] || "$PY" $B/osm_extract.py "$G/osm/region.osm.pbf" "$G/osm/layers.pkl"
 [ -s "$G/ras/dtm10f.npy" ] || "$PY" $B/fill_dtm.py "$G/ras"
 "$PY" $B/bake.py "$G" "$OUT"
 "$PY" $B/shore.py "$G" "$OUT"
