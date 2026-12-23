@@ -25,6 +25,8 @@ if [ "$need_extract" = 0 ]; then
 fi
 [ "$need_extract" = 0 ] || "$PY" $B/osm_extract.py "$G/osm/region.osm.pbf" "$G/osm/layers.pkl"
 [ -s "$G/ras/dtm10f.npy" ] || "$PY" $B/fill_dtm.py "$G/ras"
+# a city may lay better elevation over Terrarium, such as USGS 3DEP LiDAR
+[ -f "$C/bake/overlay_dtm.py" ] && [ -n "$(ls "$G/ras3dep"/*.tif 2>/dev/null)" ] && "$PY" "$C/bake/overlay_dtm.py" "$G/ras3dep" "$G/ras"
 "$PY" $B/bake.py "$G" "$OUT"
 "$PY" $B/shore.py "$G" "$OUT"
 "$PY" $B/shapes.py "$G" "$OUT"
