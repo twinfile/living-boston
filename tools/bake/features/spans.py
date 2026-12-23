@@ -361,7 +361,8 @@ def emit_one_arch_rib(st, poly, deck, mat, bx, c, axis, across, half_l, half_w, 
     for xy, zd, zr in posts: H.beam(st, [[xy[0], xy[1], zr], [xy[0], xy[1], zd - 0.6]], 0.16, mat)
 def emit_one_arch(st, poly, nm, bx):
     if not poly.intersects(bx.buffer(8)): return
-    rect = poly.minimum_rotated_rectangle
+    rect = H.oriented_rect(poly)
+    if rect is None: return
     rc = list(rect.exterior.coords); e0 = np.array(rc[1]) - np.array(rc[0]); e1 = np.array(rc[2]) - np.array(rc[1])
     axis = e0 if np.hypot(*e0) >= np.hypot(*e1) else e1; axis = axis / (np.hypot(*axis) + 1e-9)
     across = np.array([-axis[1], axis[0]]); c = np.array([poly.centroid.x, poly.centroid.y])
