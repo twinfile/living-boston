@@ -21,14 +21,22 @@ from rasterio.transform import Affine
 from multiprocessing import Pool
 sys.path.insert(0, __file__.rsplit('/', 1)[0])
 from geo import *
+import features
 
 GEO, OUT = sys.argv[1], sys.argv[2]
 # what only someone local knows, all optional: {"fresh": [names of dammed or fresh water], "dense": [area names], "landmarks": [[regex, style, tint]]}
 BAKE = json.load(open(os.path.join(CITY_DIR, 'bake.json'), encoding='utf8')) if os.path.exists(os.path.join(CITY_DIR, 'bake.json')) else {}
 ONLY = sys.argv[3] if len(sys.argv) > 3 else ''
+# ONLY=i/n bakes one slice of the tile grid and writes keep lists for far buildings.
+# ONLY=finish writes far tiles, height, meta and places from those slices.
+CHUNK = None
+if ONLY == 'finish': CHUNK = 'finish'
+elif ONLY and '/' in ONLY:
+    a, b = ONLY.split('/', 1); CHUNK = (int(a), int(b))
+    if not (0 <= CHUNK[0] < CHUNK[1]): raise SystemExit('chunk must be i/n with 0 <= i < n')
 Q = 16.0
 for d in 'gfbmlt': os.makedirs(f'{OUT}/{d}', exist_ok=True)
-MAT = {k: i for i, k in enumerate(['land', 'park', 'wood', 'grass', 'pitch', 'cemetery', 'golf', 'beach', 'wetland', 'rock', 'residential', 'commercial', 'industrial', 'campus', 'railyard', 'construction', 'parking', 'plaza', 'aerodrome', 'apron', 'pier', 'seawall', 'track', 'playground', 'scrub', 'reserve', 'pool', 'sidewalk', 'footpath', 'service', 'street', 'avenue', 'highway', 'runway', 'taxiway', 'rail', 'breakwater', 'water', 'deckside', 'busway', 'concourse'])}
+MAT = {k: i for i, k in enumerate(['land', 'park', 'wood', 'grass', 'pitch', 'cemetery', 'golf', 'beach', 'wetland', 'rock', 'residential', 'commercial', 'industrial', 'campus', 'railyard', 'construction', 'parking', 'plaza', 'aerodrome', 'apron', 'pier', 'seawall', 'track', 'playground', 'scrub', 'reserve', 'pool', 'sidewalk', 'footpath', 'service', 'street', 'avenue', 'highway', 'runway', 'taxiway', 'rail', 'breakwater', 'water', 'deckside', 'busway', 'concourse', 'bridge', 'span'])}
 t0 = time.time()
 def log(*a): print(f'[{time.time() - t0:6.1f}]', *a, flush=True)
 
@@ -101,7 +109,10 @@ def lanes(s, d):
     try: return max(1, min(6, int(float(s.split(';')[0]))))
     except Exception: return d
 ROADS = []
-for g, c, link, br, tn, ly, name, ln, ow, svc, ref, sw, hw, ms, lit in L['road']:
+BR_STRUCT = []
+for row in L['road']:
+    g, c, link, br, tn, ly, name, ln, ow, svc, ref, sw, hw, ms, lit = row[:15]
+    bstruct = row[15] if len(row) > 15 else ''
     if tn: continue
     one = ow in ('yes', '1', '-1')
     d = 1 if link else (DEFL[c] if (not one or c in (0,)) else max(1, DEFL[c] - (1 if c > 3 else 0)))
@@ -118,27 +129,29 @@ for g, c, link, br, tn, ly, name, ln, ow, svc, ref, sw, hw, ms, lit in L['road']
     except Exception: lyr = 0
     if hw == 'footway' and g.length < 4: continue
     ROADS.append((g, c, MAT[mat], w, br, lyr, one, n, name, link, lit))
+    BR_STRUCT.append(bstruct if br else '')
 rd_tree = STRtree([r[0] for r in ROADS])
-RAILS = [(g, k, br, tn, n, s) for g, k, br, tn, ly, n, s, u in L['rail'] if not tn]
+PROF = {}; DECK_LINK = set(); SPAN_KINDS = set(); SPAN_ROADS = []
+def deck_z(g, tag, k, c):
+    raise RuntimeError('deck_z is installed by features.prepare')
+def span_mat(name):
+    return MAT['bridge']
+RAILS = [(row[0], row[1], row[2], row[3], row[5], row[6]) for row in L['rail'] if not row[3]]
 rl_tree = STRtree([r[0] for r in RAILS])
 RUN = [(g, k, (float(w) if w.replace('.', '').isdigit() else (45 if k == 'runway' else 22))) for g, k, r, w in L['runway']]
 rn_tree = STRtree([r[0] for r in RUN])
 log('roads', len(ROADS), 'rails', len(RAILS), 'runways', len(RUN))
 
-# bridge deck profiles: smooth gentle arch above terrain/water (no LiDAR HAG needed)
-def profile(g, br, cl=3):
-    ll = g.length; m = max(2, int(math.ceil(ll / 8)) + 1); s = np.linspace(0, ll, m)
-    p = shapely.get_coordinates(shapely.line_interpolate_point(g, s)); z = height(p[:, 0], p[:, 1])
-    if not br: return s, p, z
-    u = s / max(ll, 1e-6)
-    arch = np.sin(u * math.pi) * min(3.8 if cl <= 2 else 2.2, max(0.8, ll * 0.04))
-    return s, p, np.maximum(z + 0.6, z + arch)
-PROF = {}
-for i, r in enumerate(ROADS):
-    if r[4]: PROF[('r', i)] = list(profile(r[0], True, r[1]))
-for i, r in enumerate(RAILS):
-    if r[2]: PROF[('t', i)] = list(profile(r[0], True, 2))
-log('bridges', sum(1 for k in PROF if k[0] == 'r'), sum(1 for k in PROF if k[0] == 't'))
+WET = shapely.union_all([g for g in ocean_parts + wt_geo if not g.is_empty]) if (ocean_parts or wt_geo) else Polygon()
+if not WET.is_empty: shapely.prepare(WET)
+def wet_at(x, n):
+    if WET.is_empty: return np.zeros(np.shape(x), bool)
+    return shapely.contains_xy(WET, x, n)
+def bridges_in(bx):
+    for tag, tree in (('r', rd_tree), ('t', rl_tree)):
+        for k in tree.query(bx, predicate='intersects'):
+            if (tag, k) in PROF: return True
+    return False
 
 # ------------------------------------------------------------------ mesh helpers
 class Mesh:
@@ -260,16 +273,52 @@ def skirt_edges(mesh, g, bx, hf, depth, mat):
             V[0::4] = np.column_stack([a, za, 0 * za]); V[1::4] = np.column_stack([b, zb, 0 * zb]); V[2::4] = np.column_stack([a, za - depth, 0 * za]); V[3::4] = np.column_stack([b, zb - depth, 0 * zb])
             o = np.arange(n) * 4; mesh.add(V, np.tile([mat, 128, 0, 0], (4 * n, 1)), np.column_stack([o, o + 2, o + 1, o + 1, o + 2, o + 3]))
 
+def beam(mesh, pts, rad, mat):
+    pts = np.asarray(pts, float)
+    if len(pts) < 2: return
+    V, I, n = [], [], 0
+    for i in range(len(pts) - 1):
+        a, b = pts[i], pts[i + 1]; d = b - a; ln = float(np.linalg.norm(d))
+        if ln < 0.04: continue
+        t = d / ln; up = np.array([0.0, 0.0, 1.0]) if abs(t[2]) < 0.92 else np.array([1.0, 0.0, 0.0])
+        s = np.cross(t, up); s /= np.linalg.norm(s) + 1e-9; u = np.cross(s, t); u /= np.linalg.norm(u) + 1e-9
+        corners = (a + s * rad + u * rad, a - s * rad + u * rad, a - s * rad - u * rad, a + s * rad - u * rad, b + s * rad + u * rad, b - s * rad + u * rad, b - s * rad - u * rad, b + s * rad - u * rad)
+        V.extend([[p[0], p[1], p[2], 0] for p in corners])
+        for f in range(4):
+            i0, i1 = n + f, n + (f + 1) % 4; I += [i0, i1, i0 + 4, i1, i1 + 4, i0 + 4]
+        n += 8
+    if V: mesh.add(np.array(V), np.tile([mat, 128, 0, 0], (len(V), 1)), I)
+def extrude_mesh(mesh, g, z0, z1, mat):
+    for p in polys(g):
+        if p.is_empty or p.area < 0.4: continue
+        v, idx = extrude(keep_shape(p, 0.35), z0, z1, 1.0)
+        mesh.add(np.column_stack([v, np.zeros(len(v))]), np.tile([mat, 128, 0, 0], (len(v), 1)), idx)
+def parabola(a, b, za, zb, zmid, n=28):
+    out = []
+    for i in range(n + 1):
+        t = i / n; sag = (za + zb) * 0.5 - zmid
+        out.append([a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, (1 - t) * za + t * zb - 4 * sag * t * (1 - t)])
+    return np.array(out)
+def cable_zmid(za, zb, zd, main):
+    # Main spans hang to the deck. Backstays stay on the chord from tower to anchorage.
+    if main: return zd + 2.4
+    return (za + zb) * 0.5 - 3.5
+def cable_z(pts, p):
+    d = np.hypot(pts[:, 0] - p[0], pts[:, 1] - p[1]); return float(pts[int(np.argmin(d)), 2])
+def in_tile(x, y, x0, n0, pad=2):
+    return x0 - pad <= x < x0 + TILE + pad and n0 - pad <= y < n0 + TILE + pad
+
 def ground_tile(tx, ty):
     x0, n0 = tx * TILE, ty * TILE; bx = box(x0, n0, x0 + TILE, n0 + TILE)
     if not bx.intersects(LIMIT): return None
     land, oc, inl, wt, pr = land_water(bx)
     hasland = not land.is_empty and land.area > 1 or pr.area > 1
-    if not hasland and inl.area < 1: return None
+    if not hasland and inl.area < 1 and not bridges_in(bx): return None
     cells = grid_cells(x0, n0, TILE, 32); ct = STRtree(cells)
     base, ov_, st, wa = Mesh(), Mesh(), Mesh(), Mesh()
-    drape(base, land, cells, ct, MAT['land'], height)
-    skirt_edges(base, land, bx, height, 7, MAT['seawall'])
+    if hasland:
+        drape(base, land, cells, ct, MAT['land'], height)
+        skirt_edges(base, land, bx, height, 7, MAT['seawall'])
     po = pr.difference(land).buffer(0)
     pz = lambda x, n: np.maximum(height(x, n), 2.5)
     if not po.is_empty: drape(base, po, cells, ct, MAT['pier'], pz); skirt_edges(base, po, bx, pz, 1.6, MAT['pier'])
@@ -285,7 +334,7 @@ def ground_tile(tx, ty):
             if seen_land is not None and not q.is_empty: q = shapely.intersection(q, seen_land)
             drape(ov_, q, cells, ct, MAT[c], height, rnd=k % 256)
     rk = [k for k in rd_tree.query(bx.buffer(20), predicate='intersects')]
-    surf = sorted([k for k in rk if not ROADS[k][4]], key=lambda k: (-ROADS[k][1], k))
+    surf = sorted([k for k in rk if ('r', k) not in PROF], key=lambda k: (-ROADS[k][1], k))
     def pieces(k):
         g = ROADS[k][0]
         for p in clip_lines(g, bx.buffer(0.01)):
@@ -311,15 +360,40 @@ def ground_tile(tx, ty):
         if br: continue
         for p in clip_lines(g, bx): c = densify(shapely.get_coordinates(p)[:, :2], 24); ribbon(ov_, c, 3.0, MAT['rail'], height(c[:, 0], c[:, 1]), 1 if kd in ('light_rail', 'tram') else 0, cap=False, along0=float(shapely.line_locate_point(g, shapely.points(c[0]))))
     for tag, arr, tree in (('r', ROADS, rd_tree), ('t', RAILS, rl_tree)):
-        for k in tree.query(bx, predicate='intersects'):
+        for k in tree.query(bx.buffer(8), predicate='intersects'):
             if (tag, k) not in PROF: continue
-            s, p, z = PROF[(tag, k)]; m = p[len(p) // 2]
-            if not (x0 <= m[0] < x0 + TILE and n0 <= m[1] < n0 + TILE): continue
+            g = arr[k][0]
             if tag == 'r': w, mat, info = ROADS[k][3], ROADS[k][2], min(ROADS[k][7], 15) | (16 if ROADS[k][6] else 0); cl = ROADS[k][1]
             else: w, mat, info, cl = 3.6, MAT['rail'], 0, 2
             sw_ = cl in (2, 3, 4, 5) and tag == 'r'
-            ribbon(st, p, w + (2.4 if sw_ else 0.8), MAT['sidewalk'] if sw_ else MAT['deckside'], z - 0.06, cap=False, skirt=1.2 if cl < 6 else 0.5, skmat=MAT['deckside'] if cl < 6 else None)
-            ribbon(st, p, w, mat, z + 0.05, info, cap=False)
+            bmat = span_mat(ROADS[k][8] if tag == 'r' else '') if tag == 'r' and (BR_STRUCT[k] or ROADS[k][4]) else MAT['deckside']
+            for piece in clip_lines(g, bx.buffer(0.4)):
+                c = densify(shapely.get_coordinates(piece)[:, :2], 16)
+                if len(c) < 2: continue
+                z = deck_z(g, tag, k, c)
+                ribbon(st, c, w + (2.4 if sw_ else 0.8), MAT['sidewalk'] if sw_ else bmat, z - 0.06, cap=False, skirt=1.2 if cl < 6 else 0.5, skmat=bmat if cl < 6 else None)
+                ribbon(st, c, w, mat, z + 0.05, info, cap=False)
+                zg = height(c[:, 0], c[:, 1]); up = z - zg
+                open_span = tag == 'r' and BR_STRUCT[k] in SPAN_KINDS and ROADS[k][0].length > 180
+                if cl < 6 or tag == 't':
+                    for j in range(2, len(c) - 2, 4 if cl > 1 else 5):
+                        if up[j] > 4.5 and not (open_span and (bool(wet_at(c[j][0], c[j][1])) or up[j] > 12)):
+                            d = c[min(j + 1, len(c) - 1)] - c[max(j - 1, 0)]; d = d / (np.hypot(*d) + 1e-9); o = np.array([-d[1], d[0]])
+                            for off in ([0] if w < 9 else [-w * .3, w * .3]):
+                                q = c[j] + o * off; r = 0.8; V = []
+                                for sx, sn in ((-1, -1), (1, -1), (1, 1), (-1, 1)):
+                                    e = q + d * r * sx + o * r * sn; V += [[e[0], e[1], min(zg[j], z[j] - 1.2) - 4.5, 0], [e[0], e[1], z[j] - 1.0, 0]]
+                                I = []
+                                for f in range(4): a_, b_ = f * 2, ((f + 1) % 4) * 2; I += [a_, b_, a_ + 1, b_, b_ + 1, a_ + 1]
+                                st.add(np.array(V), np.tile([bmat, 128, 0, 0], (8, 1)), I)
+                    if tag == 'r' and cl <= 1 and (ROADS[k][4] or k in DECK_LINK):
+                        for side in (-1, 1):
+                            rail = []
+                            for j in range(len(c)):
+                                d = c[min(j + 1, len(c) - 1)] - c[max(j - 1, 0)]; d = d / (np.hypot(*d) + 1e-9); o = np.array([-d[1], d[0]])
+                                q = c[j] + o * side * (w * 0.5 + 0.35); rail.append([q[0], q[1], z[j] + 1.05])
+                            beam(st, rail, 0.07, bmat)
+    features.emit_ground(sys.modules[__name__], st, bx, x0, n0)
     S_ = {**secs('b', base, x0 + 500, n0 + 500), **secs('o', ov_, x0 + 500, n0 + 500), **secs('s', st, x0 + 500, n0 + 500), **secs('w', wa, x0 + 500, n0 + 500)}
     if not S_: return None
     write(f'{OUT}/g/{tx}_{ty}.bin', {}, S_)
@@ -330,7 +404,7 @@ def far_tile(tx, ty):
     if not bx.intersects(LIMIT): return None
     bx = bx.intersection(LIMIT)
     land, oc, inl, wt, pr = land_water(bx, 6)
-    if land.is_empty and inl.is_empty: return None
+    if land.is_empty and inl.is_empty and not bridges_in(bx): return None
     cells = grid_cells(x0, n0, SZ, 32); ct = STRtree(cells); base, ov_, wa = Mesh(), Mesh(), Mesh()
     drape(base, land, cells, ct, MAT['land'], height); skirt_edges(base, land, bx, height, 7, MAT['seawall'])
     for q, k in wt:
@@ -348,7 +422,7 @@ def far_tile(tx, ty):
         if cl > 4: continue
         for p in clip_lines(g.simplify(4), bx):
             c = densify(shapely.get_coordinates(p)[:, :2], 125); z = height(c[:, 0], c[:, 1])
-            if ('r', k) in PROF: s, pp, zz = PROF[('r', k)]; z = np.maximum(z, np.interp([shapely.line_locate_point(g, shapely.points(q)) for q in c], s, zz))
+            if ('r', k) in PROF: z = np.maximum(z, deck_z(g, 'r', k, c))
             ribbon(ov_, c, w + (2.5 if cl < 4 else 1.0), mat, z, min(nl, 15) | (16 if one else 0), cap=False)
     for k in rl_tree.query(bx, predicate='intersects'):
         if RAILS[k][0].length < 40 or RAILS[k][5]: continue
@@ -389,7 +463,19 @@ for g, btype, nm, ht, lv, rs in L.get('osm_building', []):
     fl = parse_num(lv)
     if h is None and fl: h = fl * 3.2 + 1.2
     OB.append((g, g.representative_point(), btype or '', nm or '', h, fl, rs or ''))
-OTREE = STRtree([x[1] for x in OB]) if OB else None
+OTREE = STRtree([x[0] for x in OB]) if OB else None
+# Large venues are often unnamed on the building outline; the name sits on a part or a stadium POI
+# Stadium POIs often sit on the leisure area, a few dozen metres off the seating bowl
+PN = [(g, tags.get('name')) for g, tags in L.get('part', []) if tags.get('name')]
+PTREE = STRtree([g for g, _ in PN]) if PN else None
+PART = []
+for g, tags in L.get('part', []):
+    ph = parse_num(tags.get('height')); fl = parse_num(tags.get('building:levels')); mh = parse_num(tags.get('min_height')) or 0.0
+    if ph is None and fl: ph = fl * 3.2 + 1.2
+    PART.append((g, tags.get('name') or '', ph, mh, tags.get('building:part') or ''))
+PART_TREE = STRtree([p[0] for p in PART]) if PART else None
+STAD = [(shapely.Point(x, y), n) for x, y, k, v, n, *_ in L.get('poi', []) if v == 'stadium' and n]
+STREE = STRtree([p for p, _ in STAD]) if STAD else None
 
 rows = con.execute(f"select height, num_floors, min_height, roof_shape, subtype, class, has_parts, name, wkb from '{GEO}/overture/building.parquet'").fetchall()
 bg = shapely.from_wkb([bytes(r[8]) for r in rows]) if rows else np.array([], dtype=object)
@@ -419,11 +505,55 @@ def style(hood, h, area, cls, sub, rnd):
     return 'stone' if rnd < .5 else ('modern' if rnd < .8 else 'brick')
 
 # Named landmarks get their own materials (tints: 3 white steeple or tower, 9 white structure): bake.json "landmarks"
-LANDMARKS = [(re.compile(p, re.I), sty, tint) for p, sty, tint in BAKE.get('landmarks', [])]
+# tint is a shader code, not a colour: a hex string used to crash the tile and drop every building on it
+def load_landmarks(rows):
+    out = []
+    for i, row in enumerate(rows or []):
+        if not isinstance(row, (list, tuple)) or len(row) != 3: raise SystemExit(f'bake.json landmarks[{i}] must be [regex, style, tint]')
+        p, sty, tint = row
+        if sty not in STY: raise SystemExit(f'bake.json landmarks[{i}] style {sty!r} is not one of {", ".join(STY)}')
+        if not isinstance(tint, int) or isinstance(tint, bool) or not 0 <= tint <= 9: raise SystemExit(f'bake.json landmarks[{i}] tint must be an integer 0-9, not {tint!r}')
+        out.append((re.compile(p, re.I), sty, tint))
+    return out
+LANDMARKS = load_landmarks(BAKE.get('landmarks', []))
 def landmark(nm):
     for rx, sty, tint in LANDMARKS:
         if rx.search(nm or ''): return sty, tint
     return None
+features.prepare(sys.modules[__name__])
+
+def venue_hit(g, bcls):
+    if bcls in ('stadium', 'arena', 'grandstand'): return True
+    if STREE is None: return False
+    for j in STREE.query(g.buffer(90), predicate='intersects'):
+        if g.distance(STAD[j][0]) <= 90: return True
+    return False
+def venue_name(g):
+    if STREE is None: return ''
+    best = None
+    for j in STREE.query(g.buffer(90), predicate='intersects'):
+        d = float(g.distance(STAD[j][0]))
+        if d > 90: continue
+        if best is None or d < best[0]: best = (d, STAD[j][1])
+    return best[1] if best else ''
+def detail_parts(g, area):
+    if PART_TREE is None: return []
+    out = []
+    for j in PART_TREE.query(g, predicate='intersects'):
+        pg, pn, ph, mh, pk = PART[j]
+        if pg.area > area * 0.7: continue
+        if g.intersection(pg).area < 20: continue
+        out.append((pg, pn, ph, mh, pk))
+    return out
+def keep_shape(p, tol):
+    s = p.simplify(tol)
+    if s.geom_type != 'Polygon' or not s.is_valid or (p.interiors and not s.interiors): return p
+    return s
+def osm_overlap(g, j):
+    og = OB[j][0]
+    try: ov = g.intersection(og).area
+    except Exception: return 0.0
+    return ov if ov >= min(40.0, 0.22 * min(g.area, og.area)) else 0.0
 
 def rnd01(x, n): return (math.sin(x * 12.9898 + n * 78.233) * 43758.5453) % 1.0
 class BMesh:
@@ -448,9 +578,26 @@ def extrude(p, z0, z1, below=4.0):
         A = v[t]; cr = (A[:, 1, 0] - A[:, 0, 0]) * (A[:, 2, 1] - A[:, 0, 1]) - (A[:, 1, 1] - A[:, 0, 1]) * (A[:, 2, 0] - A[:, 0, 0]); t = np.where((cr < 0)[:, None], t[:, ::-1], t)
         V.append(np.column_stack([v, np.full(len(v), z1)])); I.append(t + n)
     return np.concatenate(V), np.concatenate([x.reshape(-1) for x in I])
+def oriented_rect(p):
+    if p is None or p.is_empty: return None
+    h = p.convex_hull
+    if h.geom_type != 'Polygon' or h.area <= 1e-8: return None
+    pts = np.asarray(h.exterior.coords)[:-1, :2]
+    if len(pts) < 3: return None
+    best = None
+    for i in range(len(pts)):
+        d = pts[(i + 1) % len(pts)] - pts[i]; ln = float(np.hypot(d[0], d[1]))
+        if ln < 1e-9: continue
+        u = d / ln; v = np.array([-u[1], u[0]]); pu, pv = pts @ u, pts @ v
+        umin, umax, vmin, vmax = float(pu.min()), float(pu.max()), float(pv.min()), float(pv.max())
+        area = (umax - umin) * (vmax - vmin)
+        if best is None or area < best[0]:
+            best = (area, np.array([u * umin + v * vmin, u * umax + v * vmin, u * umax + v * vmax, u * umin + v * vmax]))
+    if best is None: return None
+    return Polygon(best[1])
 def obb(p):
-    r = shapely.minimum_rotated_rectangle(p)
-    if r.geom_type != 'Polygon': return None
+    r = oriented_rect(p)
+    if r is None: return None
     c = np.asarray(shapely.geometry.polygon.orient(r).exterior.coords)[:4, :2]; a, b = np.hypot(*(c[1] - c[0])), np.hypot(*(c[2] - c[1]))
     if a < b: c = np.roll(c, -1, axis=0); a, b = b, a
     return c, a, b, r.area
@@ -497,7 +644,9 @@ def building_tile(tx, ty):
         o = obb(foot)
         if o is None: return
         c, a, b, ar = o
-        if foot.area / max(ar, 1) > 0.72 or foot.area < 350: v, i = extrude(Polygon(c), z0, top, 3)
+        if foot.interiors:
+            v, i = extrude(keep_shape(foot, 2.5), z0, top, 3)
+        elif foot.area / max(ar, 1) > 0.72 or foot.area < 350: v, i = extrude(Polygon(c), z0, top, 3)
         else:
             s = foot.simplify(2.5)
             if not s.is_valid or s.geom_type != 'Polygon': s = Polygon(c)
@@ -512,16 +661,29 @@ def building_tile(tx, ty):
     for k in ks:
         hgt, fl, minh, rs, sub, cls, parts, name, _ = rows[k]; g = bg[k]; x, n = cent[k]
         if BAREA[k] < 12: continue
-        bld_geoms.append(g)
         osm_h, osm_fl, osm_nm, osm_ty = None, None, '', ''
         if OTREE is not None:
             hits = OTREE.query(g, predicate='intersects')
+            best_nm, best_ov = '', 0.0
             for j in hits:
+                ov = osm_overlap(g, j)
+                if ov <= 0: continue
                 _, _, bt_, nm_, h_, fl_, _ = OB[j]
-                if nm_ and not osm_nm: osm_nm = nm_
+                if nm_ and ov > best_ov: best_nm, best_ov = nm_, ov
                 if bt_ and bt_ != 'yes' and not osm_ty: osm_ty = bt_
                 if h_ and (osm_h is None or h_ > osm_h): osm_h = h_
                 if fl_ and (osm_fl is None or fl_ > osm_fl): osm_fl = fl_
+            if best_nm: osm_nm = best_nm
+        if not (name or osm_nm):
+            osm_nm = venue_name(g)
+        if not osm_nm and PTREE is not None:
+            best = None
+            for j in PTREE.query(g, predicate='intersects'):
+                ov = g.intersection(PN[j][0]).area
+                if ov <= 0: continue
+                score = (1 if landmark(PN[j][1]) else 0, ov)
+                if best is None or score > best[0]: best = (score, PN[j][1])
+            if best: osm_nm = best[1]
         nm = name or osm_nm or ''
         bcls = cls or osm_ty or ''
         h = float(hgt) if (hgt and hgt > 2) else osm_h
@@ -532,13 +694,21 @@ def building_tile(tx, ty):
             if re.search(r'windmill|lighthouse', nm, re.I): h = 21.0
             elif re.search(r'cathedral|church|abbey', nm + ' ' + bcls, re.I): h = 19.0
             elif re.search(r'castle', nm + ' ' + bcls, re.I): h = 16.0
+            elif bcls in ('stadium', 'arena', 'grandstand'): h = 28.0
             elif bcls in ('hospital', 'university', 'college', 'hotel'): h = 14.0
             elif bcls in ('industrial', 'warehouse', 'retail', 'supermarket', 'commercial'): h = 7.5 if BAREA[k] < 1200 else 9.5
             elif hood in TOWNS and BAREA[k] > 260: h = 9.8
             elif BAREA[k] < 45: h = 3.4
             elif BAREA[k] < 240: h = 6.8 + rnd01(x, n) * 2.2
             else: h = 8.0
+        venue = venue_hit(g, bcls)
+        if venue:
+            floor_h = 16.0 if bcls == 'grandstand' else 28.0
+            large = BAREA[k] >= (2000 if bcls == 'grandstand' else 8000)
+            if h is None or (large and h < floor_h): h = floor_h
         h = float(np.clip(h, 2.6, 120)); r = rnd01(x, n)
+        if features.skip_building(sys.modules[__name__], g, h, nm, x, n): continue
+        bld_geoms.append(g)
         lm = landmark(nm)
         for p in polys(g):
             c = shapely.get_coordinates(p); z0 = float(height(c[:, 0], c[:, 1]).min()); area = p.area
@@ -555,10 +725,23 @@ def building_tile(tx, ty):
                     v, t = extrude(ps if ps.geom_type == 'Polygon' and ps.is_valid else p, z0, z0 + h - rise); v1, t1 = gable(o[0] * .86 + o[0].mean(0) * .14, z0, z0 + h - rise - .1, z0 + h, hip, 0); t = np.concatenate([t, t1 + len(v)]); v = np.concatenate([v, v1])
                 B.add(v, z0, sty, r, t, z0 + h, ox, on, tint)
             else:
-                ps = p.simplify(0.35)
-                if ps.geom_type != 'Polygon' or not ps.is_valid: ps = p
+                ps = keep_shape(p, 0.35)
                 v, t = extrude(ps, z0, z0 + h); B.add(v, z0, sty, r, t, z0 + h, ox, on, tint)
             emit_mid(p, z0, z0 + (h if sty else h * .9), sty, r, tint)
+        if venue:
+            sty_name, tint = lm if lm else ('modern', 0)
+            sty = STY[sty_name]
+            for pg, pn, ph, mh, pk in detail_parts(g, BAREA[k]):
+                top_h = ph if ph and ph > 2 else (h + 6 if pk == 'roof' else h)
+                base_h = mh if mh and mh > 0 else (h if pk == 'roof' else 0.0)
+                if top_h <= base_h: top_h = base_h + 4
+                for pp in polys(pg):
+                    c = shapely.get_coordinates(pp); z0 = float(height(c[:, 0], c[:, 1]).min())
+                    rec(*pp.bounds, z0 + base_h, z0 + top_h, pn or nm)
+                    v, t = extrude(keep_shape(pp, 0.35), z0 + base_h, z0 + top_h); B.add(v, z0 + base_h, sty, r, t, z0 + top_h, ox, on, tint)
+                    emit_mid(pp, z0 + base_h, z0 + top_h, sty, r, tint)
+
+    features.emit_buildings(sys.modules[__name__], tx, ty, B, M, rec, tall, bld_geoms, ox, on)
 
     out = None
     if B.n:
@@ -627,40 +810,32 @@ def building_tile(tx, ty):
     keep = [t for t in tall if t[5] - t[1] > 10 or t[6] > 320]
     return (tx, ty, B.n, M.n, len(tr), len(la), keep)
 
-def run(job):
+def tile_ids(kind):
+    d = f'{OUT}/{kind}'
+    if not os.path.isdir(d): return []
+    out = []
+    for name in os.listdir(d):
+        if not name.endswith('.bin.gz'): continue
+        x, y = name[:-7].split('_'); out.append((int(x), int(y)))
+    return out
+def keep_path(tx, ty): return f'{OUT}/.keep/{tx}_{ty}.pkl'
+def job_done(job):
     k, tx, ty = job
-    try: return k, {'g': ground_tile, 'f': far_tile, 'b': building_tile}[k](tx, ty)
-    except Exception: print('ERR', job, traceback.format_exc()[-900:], flush=True); return k, None
-
-if __name__ == '__main__':
-    jobs = []
-    rng = [(tx, ty) for tx in range(TX0, TX1 + 1) for ty in range(TY0, TY1 + 1)]
-    if ONLY == 'core': rng = [(x, y) for x, y in rng if -14 <= x <= 14 and -12 <= y <= 12]
-    jobs += [('b', *t) for t in rng] + [('g', *t) for t in rng]
-    fr = sorted({(math.floor(x / 4), math.floor(y / 4)) for x, y in rng}); jobs += [('f', *t) for t in fr]
-    jobs.sort(key=lambda j: (abs(j[1]) + abs(j[2])) * (4 if j[0] == 'f' else 1))
-    man = {'g': [], 'f': [], 'b': [], 'm': [], 'l': [], 't': []}; far = collections.defaultdict(list); tot = collections.Counter()
-    ncpu = min(16, max(4, (os.cpu_count() or 8) - 1))
-    with Pool(ncpu) as p:
-        for c, (k, r) in enumerate(p.imap_unordered(run, jobs, chunksize=2)):
-            if c % 500 == 0: log(c, '/', len(jobs), dict(tot))
-            if r is None: continue
-            if k == 'g': man['g'].append(r[:2]); tot['gbase'] += r[2]; tot['gover'] += r[3]
-            elif k == 'f': man['f'].append(r[:2]); tot['fover'] += r[3]
-            else:
-                tx, ty, bn, mn, tn, ln, keep = r; tot['bv'] += bn; tot['mv'] += mn; tot['trees'] += tn; tot['lamps'] += ln
-                if bn: man['b'].append((tx, ty))
-                if mn: man['m'].append((tx, ty))
-                if tn or ln: man['t'].append((tx, ty))
-                far[(math.floor(tx / 4), math.floor(ty / 4))] += keep
+    if k == 'g': p = f'{OUT}/g/{tx}_{ty}.bin.gz'
+    elif k == 'f': p = f'{OUT}/f/{tx}_{ty}.bin.gz'
+    else: p = keep_path(tx, ty)
+    return os.path.exists(p) and os.path.getsize(p) > 0
+def in_chunk(tx, ty, n, i, far=False):
+    if far:
+        x0, y0 = math.floor(TX0 / 4), math.floor(TY0 / 4)
+        return ((tx - x0) * 64 + (ty - y0)) % n == i
+    return ((tx - TX0) * (TY1 - TY0 + 1) + (ty - TY0)) % n == i
+def write_far(far, man, tot):
     for (tx, ty), items in far.items():
         B = BMesh(); ox, on = tx * 4000 + 2000, ty * 4000 + 2000
         for v, z0, sty, r, i, top, a, tint in items: B.add(v, z0, sty, r, i, top, ox, on, tint)
         if B.n: write(f'{OUT}/l/{tx}_{ty}.bin', {}, B.secs()); man['l'].append((tx, ty)); tot['lv'] += B.n
-    # A place always has buildings. Zero vertices means the Overture clip or the frame transform is
-    # wrong, and an empty city ships silently otherwise.
-    if not tot['bv']:
-        raise SystemExit('bake produced no building vertices: check the Overture clip against geo.py')
+def write_meta(man):
     HG16 = np.round(HG * Q).astype('<i2')
     open(f'{OUT}/height.bin.gz', 'wb').write(gzip.compress(HG16.tobytes(), 6))
     places = [dict(n=n, k=k, x=round(x), y=round(y)) for x, y, k, n, pop in L['place'] if k in ('city', 'town', 'suburb', 'neighbourhood', 'village', 'hamlet', 'quarter', 'island', 'islet', 'locality', 'square')]
@@ -673,4 +848,75 @@ if __name__ == '__main__':
             if k not in st or g.length > st[k][2]: st[k] = (round(p.x), round(p.y), g.length)
     json.dump(dict(lat0=LAT0, lon0=LON0, mLat=M_LAT, mLon=M_LON, tile=TILE, cell=CELL, gx0=GX0, gn0=GN0, gw=GW, gh=GH, mats=list(MAT), styles=list(STY), tiles=man, hoods=hd, built=time.strftime('%Y-%m-%d'), city=CITY_ID), open(f'{OUT}/meta.json', 'w'), separators=(',', ':'))
     json.dump(dict(places=places, poi=poi, streets=[[k[0], v[0], v[1]] for k, v in st.items()]), open(f'{OUT}/places.json', 'w'), separators=(',', ':'))
+
+def run(job):
+    k, tx, ty = job
+    try:
+        r = {'g': ground_tile, 'f': far_tile, 'b': building_tile}[k](tx, ty)
+        if k == 'b' and isinstance(CHUNK, tuple):
+            os.makedirs(f'{OUT}/.keep', exist_ok=True)
+            pickle.dump([] if r is None else r[6], open(keep_path(tx, ty), 'wb'), protocol=4)
+        return k, r
+    except Exception: print('ERR', job, traceback.format_exc()[-900:], flush=True); return k, 'fail'
+
+if __name__ == '__main__':
+    man = {'g': [], 'f': [], 'b': [], 'm': [], 'l': [], 't': []}; far = collections.defaultdict(list); tot = collections.Counter(); bad = 0
+    if CHUNK == 'finish':
+        missing = [(tx, ty) for tx in range(TX0, TX1 + 1) for ty in range(TY0, TY1 + 1) if not (os.path.exists(keep_path(tx, ty)) and os.path.getsize(keep_path(tx, ty)) > 0)]
+        if missing: raise SystemExit(f'bake finish missing {len(missing)} keep lists, first {missing[0]}')
+        man['g'] = tile_ids('g'); man['f'] = tile_ids('f'); man['b'] = tile_ids('b'); man['m'] = tile_ids('m'); man['t'] = tile_ids('t')
+        if not man['b']: raise SystemExit('bake produced no building vertices: check the Overture clip against geo.py')
+        for tx in range(TX0, TX1 + 1):
+            for ty in range(TY0, TY1 + 1):
+                far[(math.floor(tx / 4), math.floor(ty / 4))] += pickle.load(open(keep_path(tx, ty), 'rb'))
+        write_far(far, man, tot)
+        write_meta(man)
+        for name in os.listdir(f'{OUT}/.keep'): os.remove(f'{OUT}/.keep/{name}')
+        os.rmdir(f'{OUT}/.keep')
+        log('done', {k: len(v) for k, v in man.items()})
+        raise SystemExit(0)
+    jobs = []
+    rng = [(tx, ty) for tx in range(TX0, TX1 + 1) for ty in range(TY0, TY1 + 1)]
+    if ONLY == 'core': rng = [(x, y) for x, y in rng if -14 <= x <= 14 and -12 <= y <= 12]
+    if isinstance(CHUNK, tuple):
+        i, n = CHUNK
+        rng = [(x, y) for x, y in rng if in_chunk(x, y, n, i)]
+    jobs += [('b', *t) for t in rng] + [('g', *t) for t in rng]
+    fr = sorted({(math.floor(x / 4), math.floor(y / 4)) for x, y in rng})
+    if isinstance(CHUNK, tuple):
+        i, n = CHUNK
+        fr = [(x, y) for x, y in sorted({(math.floor(tx / 4), math.floor(ty / 4)) for tx in range(TX0, TX1 + 1) for ty in range(TY0, TY1 + 1)}) if in_chunk(x, y, n, i, far=True)]
+    jobs += [('f', *t) for t in fr]
+    if isinstance(CHUNK, tuple): jobs = [j for j in jobs if not job_done(j)]
+    jobs.sort(key=lambda j: (abs(j[1]) + abs(j[2])) * (4 if j[0] == 'f' else 1))
+    ncpu = int(os.environ['BAKE_NCPU']) if os.environ.get('BAKE_NCPU') else min(16, max(4, (os.cpu_count() or 8) - 1))
+    log('jobs', len(jobs), 'ncpu', ncpu, 'only', ONLY or 'all')
+    if jobs:
+        with Pool(ncpu) as p:
+            for c, (k, r) in enumerate(p.imap_unordered(run, jobs, chunksize=2)):
+                if c % 500 == 0: log(c, '/', len(jobs), dict(tot))
+                if r == 'fail': bad += 1; continue
+                if r is None: continue
+                if k == 'g': man['g'].append(r[:2]); tot['gbase'] += r[2]; tot['gover'] += r[3]
+                elif k == 'f': man['f'].append(r[:2]); tot['fover'] += r[3]
+                else:
+                    tx, ty, bn, mn, tn, ln, keep = r; tot['bv'] += bn; tot['mv'] += mn; tot['trees'] += tn; tot['lamps'] += ln
+                    if bn: man['b'].append((tx, ty))
+                    if mn: man['m'].append((tx, ty))
+                    if tn or ln: man['t'].append((tx, ty))
+                    far[(math.floor(tx / 4), math.floor(ty / 4))] += keep
+    # A skipped tile used to leave a hole in the city: ground stayed, buildings vanished, and the bake still succeeded.
+    if bad: raise SystemExit(f'bake failed on {bad} tiles')
+    if isinstance(CHUNK, tuple):
+        i, n = CHUNK
+        missing = [(tx, ty) for tx, ty in rng if not (os.path.exists(keep_path(tx, ty)) and os.path.getsize(keep_path(tx, ty)) > 0)]
+        if missing: raise SystemExit(f'chunk {ONLY} missing {len(missing)} keep lists, first {missing[0]}')
+        log('chunk done', ONLY, dict(tot), 'keep', len(os.listdir(f'{OUT}/.keep')) if os.path.isdir(f'{OUT}/.keep') else 0)
+        raise SystemExit(0)
+    write_far(far, man, tot)
+    # A place always has buildings. Zero vertices means the Overture clip or the frame transform is
+    # wrong, and an empty city ships silently otherwise.
+    if not tot['bv']:
+        raise SystemExit('bake produced no building vertices: check the Overture clip against geo.py')
+    write_meta(man)
     log('done', dict(tot), {k: len(v) for k, v in man.items()})

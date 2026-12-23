@@ -1,0 +1,70 @@
+twinfile: 1
+kind: city
+id: seattle
+name: Seattle
+title: Living Seattle
+region: Seattle and Puget Sound
+description: A miniature Seattle that runs on the real city's data.
+from: twinfile/us-city:0.1.0
+
+place:
+  tz: America/Los_Angeles
+  center: { lat: 47.6062, lon: -122.3321 }
+  bounds: { south: 47.30, west: -122.5586, north: 47.83, east: -122.10 }
+  sea: [47.3, -122.7, 47.95, -122.2]
+  air: { lat: 47.45, lon: -122.31, nm: 40 }
+  airport:
+    icao: KSEA
+    iata: SEA
+    name: Seattle–Tacoma
+    center: { lat: 47.4479, lon: -122.3103 }
+    groundM: 132
+    geoidM: -22
+    runways:
+      - ["16C", 47.463799, -122.310997, "34C", 47.438, -122.310997]
+      - ["16L", 47.463799, -122.307999, "34R", 47.431198, -122.307999]
+      - ["16R", 47.463799, -122.318001, "34L", 47.440498, -122.318001]
+
+bake:
+  osm: https://download.geofabrik.de/north-america/us/washington-latest.osm.pbf
+  gtfs:
+    - https://metro.kingcounty.gov/GTFS/google_transit.zip
+    - https://www.soundtransit.org/GTFS-rail/40_gtfs.zip
+
+feeds:
+  weather:
+    station: KSEA
+  space:
+    auroraKp: 6
+  holidays:
+    counties:
+      - US-WA
+  internet:
+    ioda:
+      entityType: country
+      entityCode: US
+      name: United States
+    cloudflare:
+      location: US
+      match: Seattle|Washington|Puget Sound
+
+transit:
+  - id: kcm
+    name: King County Metro
+    vehicles: https://s3.amazonaws.com/kcm-alerts-realtime-prod/vehiclepositions.pb
+    gtfs: https://metro.kingcounty.gov/GTFS/google_transit.zip
+  - id: soundtransit
+    name: Sound Transit
+    vehicles: https://feeds.sound-transit.continuousgtfs.io/vehicle_positions.pb
+    gtfs: https://www.soundtransit.org/GTFS-rail/40_gtfs.zip
+
+view:
+  open: { x: 0, z: 600, dist: 5200, az: 20, tilt: 30 }
+  openPhone: { x: 0, z: 600, dist: 6800, az: 20, tilt: 32 }
+
+places:
+  - { name: Centre, x: 0, z: 0, dist: 4500, az: 20, tilt: 36 }
+  - { name: "Whole city", x: 0, z: 0, dist: 37400, az: 0, tilt: 50 }
+
+text:
+  standing: An independent experiment. Not affiliated with or endorsed by any data provider. Not for navigation, safety or travel decisions.

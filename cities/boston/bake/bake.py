@@ -96,7 +96,8 @@ def lanes(s, d):
     try: return max(1, min(8, int(float(s.split(';')[0]))))
     except Exception: return d
 ROADS = []
-for g, c, link, br, tn, ly, name, ln, ow, svc, ref, sw, hw, ms, _tl in L['road']:
+for row in L['road']:
+    g, c, link, br, tn, ly, name, ln, ow, svc, ref, sw, hw, ms, _tl = row[:15]
     if tn: continue
     one = ow in ('yes', '1', '-1')
     d = 1 if link else (DEFL[c] if (not one or c in (0,)) else max(1, DEFL[c] - (1 if c > 3 else 0)))
@@ -491,9 +492,26 @@ def extrude(p, z0, z1, below=4.0):
         A = v[t]; cr = (A[:, 1, 0] - A[:, 0, 0]) * (A[:, 2, 1] - A[:, 0, 1]) - (A[:, 1, 1] - A[:, 0, 1]) * (A[:, 2, 0] - A[:, 0, 0]); t = np.where((cr < 0)[:, None], t[:, ::-1], t)
         V.append(np.column_stack([v, np.full(len(v), z1)])); I.append(t + n)
     return np.concatenate(V), np.concatenate([x.reshape(-1) for x in I])
+def oriented_rect(p):
+    if p is None or p.is_empty: return None
+    h = p.convex_hull
+    if h.geom_type != 'Polygon' or h.area <= 1e-8: return None
+    pts = np.asarray(h.exterior.coords)[:-1, :2]
+    if len(pts) < 3: return None
+    best = None
+    for i in range(len(pts)):
+        d = pts[(i + 1) % len(pts)] - pts[i]; ln = float(np.hypot(d[0], d[1]))
+        if ln < 1e-9: continue
+        u = d / ln; v = np.array([-u[1], u[0]]); pu, pv = pts @ u, pts @ v
+        umin, umax, vmin, vmax = float(pu.min()), float(pu.max()), float(pv.min()), float(pv.max())
+        area = (umax - umin) * (vmax - vmin)
+        if best is None or area < best[0]:
+            best = (area, np.array([u * umin + v * vmin, u * umax + v * vmin, u * umax + v * vmax, u * umin + v * vmax]))
+    if best is None: return None
+    return Polygon(best[1])
 def obb(p):
-    r = shapely.minimum_rotated_rectangle(p)
-    if r.geom_type != 'Polygon': return None
+    r = oriented_rect(p)
+    if r is None: return None
     c = np.asarray(shapely.geometry.polygon.orient(r).exterior.coords)[:4, :2]; a, b = np.hypot(*(c[1] - c[0])), np.hypot(*(c[2] - c[1]))
     if a < b: c = np.roll(c, -1, axis=0); a, b = b, a
     return c, a, b, r.area

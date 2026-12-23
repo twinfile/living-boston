@@ -64,7 +64,9 @@ jobs:
       - name: Shell scripts parse
         run: for f in tools/*.sh tools/bake/*.sh deploy/*.sh cities/*/bake.sh; do [ -f "$f" ] || continue; sh -n "$f" || { echo "::error file=$f::does not parse"; exit 1; }; done
       - name: Bake scripts compile
-        run: python3 -m compileall -q tools/bake cities/*/bake
+        run: python3 -m compileall -q tools/bake cities/*/bake tools/check_python.py
+      - name: Bake scripts keep the original Python style
+        run: python3 tools/check_python.py --self-test && python3 tools/check_python.py
       - name: Node tools parse
         run: for f in tools/*.mjs tools/dev/*.mjs; do node --check "$f"; done
       - name: Compose file is valid
